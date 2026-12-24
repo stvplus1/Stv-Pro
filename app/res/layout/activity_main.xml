@@ -7,15 +7,13 @@
     android:background="#000000"
     android:layoutDirection="ltr">
 
-    <!-- surface_view is much lighter on RAM/GPU than texture_view on TV boxes -->
     <androidx.media3.ui.PlayerView
         android:id="@+id/playerView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         app:surface_type="surface_view"
-        app:use_controller="false" ></androidx>
+        app:use_controller="false"></androidx.media3.ui.PlayerView>
 
-    <!-- Loader -->
     <LinearLayout
         android:id="@+id/loaderBox"
         android:layout_width="wrap_content"
@@ -28,7 +26,7 @@
         <ProgressBar
             android:layout_width="42dp"
             android:layout_height="42dp"
-            android:indeterminateTint="#EF233C" ></ProgressBar>
+            android:indeterminateTint="#EF233C" />
 
         <TextView
             android:id="@+id/tvLoader"
@@ -38,10 +36,9 @@
             android:text="تکایە چاڤەڕێ بە..."
             android:textColor="#FFFFFF"
             android:textSize="16sp"
-            android:textStyle="bold" ></TextView>
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Lightweight Error Screen -->
     <LinearLayout
         android:id="@+id/errorScreen"
         android:layout_width="match_parent"
@@ -57,7 +54,7 @@
             android:text="STv+"
             android:textColor="#00E5FF"
             android:textSize="54sp"
-            android:textStyle="bold" ></TextView>
+            android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -66,7 +63,7 @@
             android:text="زیترین دەم دێ هێتە چارە کرن"
             android:textColor="#FFFFFF"
             android:textSize="26sp"
-            android:textStyle="bold" ></TextView>
+            android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -74,10 +71,9 @@
             android:layout_marginTop="6dp"
             android:text="WE'LL BE BACK CHANNEL SOON"
             android:textColor="#94A3B8"
-            android:textSize="16sp" ></TextView>
+            android:textSize="16sp" />
     </LinearLayout>
 
-    <!-- Bottom OSD Info Bar -->
     <LinearLayout
         android:id="@+id/infoBar"
         android:layout_width="match_parent"
@@ -86,7 +82,8 @@
         android:background="#EB06080C"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="24dp"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
         android:visibility="gone">
 
         <ImageView
@@ -96,7 +93,7 @@
             android:background="#12FFFFFF"
             android:contentDescription="channel logo"
             android:padding="4dp"
-            android:scaleType="fitCenter" ></ImageView>
+            android:scaleType="fitCenter" />
 
         <TextView
             android:id="@+id/tvIbName"
@@ -109,7 +106,7 @@
             android:text="کەناڵ"
             android:textColor="#FFFFFF"
             android:textSize="22sp"
-            android:textStyle="bold" ></TextView>
+            android:textStyle="bold" />
 
         <LinearLayout
             android:layout_width="wrap_content"
@@ -117,12 +114,14 @@
             android:layout_marginEnd="20dp"
             android:gravity="center"
             android:orientation="vertical">
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Resolution"
                 android:textColor="#9CA3AF"
-                android:textSize="11sp" ></TextView>
+                android:textSize="11sp" />
+
             <TextView
                 android:id="@+id/tvIbRes"
                 android:layout_width="wrap_content"
@@ -130,7 +129,7 @@
                 android:text="---"
                 android:textColor="#F3F4F6"
                 android:textSize="14sp"
-                android:textStyle="bold" ></TextView>
+                android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
@@ -139,12 +138,14 @@
             android:layout_marginEnd="20dp"
             android:gravity="center"
             android:orientation="vertical">
+
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Codec"
                 android:textColor="#9CA3AF"
-                android:textSize="11sp" ></TextView>
+                android:textSize="11sp" />
+
             <TextView
                 android:id="@+id/tvIbCodec"
                 android:layout_width="wrap_content"
@@ -152,7 +153,7 @@
                 android:text="---"
                 android:textColor="#F3F4F6"
                 android:textSize="14sp"
-                android:textStyle="bold" ></TextView>
+                android:textStyle="bold" />
         </LinearLayout>
 
         <Button
@@ -161,14 +162,14 @@
             android:layout_height="38dp"
             android:background="@drawable/bg_fit_btn"
             android:focusable="true"
-            android:paddingHorizontal="16dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:text="FIT"
             android:textColor="#FFFFFF"
             android:textSize="13sp"
-            android:textStyle="bold" ></Button>
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Left Menu Overlay (Groups + Channels) -->
     <LinearLayout
         android:id="@+id/menuOverlay"
         android:layout_width="wrap_content"
@@ -191,7 +192,7 @@
                 android:text="هەمی گروپ"
                 android:textColor="#FFFFFF"
                 android:textSize="14sp"
-                android:textStyle="bold" ></TextView>
+                android:textStyle="bold" />
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvGroups"
@@ -199,7 +200,8 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:paddingVertical="4dp" ></androidx>
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
         </LinearLayout>
 
         <LinearLayout
@@ -214,8 +216,10 @@
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingHorizontal="14dp"
-                android:paddingVertical="10dp">
+                android:paddingStart="14dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="10dp">
 
                 <TextView
                     android:layout_width="0dp"
@@ -224,7 +228,7 @@
                     android:text="CHANNELS"
                     android:textColor="#FFFFFF"
                     android:textSize="15sp"
-                    android:textStyle="bold" ></TextView>
+                    android:textStyle="bold" />
 
                 <Button
                     android:id="@+id/btnSrcFirebase"
@@ -233,11 +237,12 @@
                     android:layout_marginEnd="6dp"
                     android:background="@drawable/bg_group_item"
                     android:focusable="true"
-                    android:paddingHorizontal="8dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
                     android:text="Firebase"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="11sp" ></Button>
+                    android:textSize="11sp" />
 
                 <Button
                     android:id="@+id/btnSrcJson"
@@ -245,11 +250,12 @@
                     android:layout_height="30dp"
                     android:background="@drawable/bg_group_item"
                     android:focusable="true"
-                    android:paddingHorizontal="8dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
                     android:text="JSON"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="11sp" ></Button>
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -257,7 +263,8 @@
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingHorizontal="12dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
                 android:paddingBottom="8dp">
 
                 <Button
@@ -267,11 +274,12 @@
                     android:layout_marginEnd="8dp"
                     android:background="@drawable/bg_group_item"
                     android:focusable="true"
-                    android:paddingHorizontal="10dp"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
                     android:text="هەمی"
                     android:textAllCaps="false"
                     android:textColor="#E5E7EB"
-                    android:textSize="11sp" ></Button>
+                    android:textSize="11sp" />
 
                 <EditText
                     android:id="@+id/etSearch"
@@ -282,11 +290,12 @@
                     android:hint="لێگەڕین..."
                     android:imeOptions="actionSearch"
                     android:inputType="text"
-                    android:paddingHorizontal="10dp"
+                    android:paddingStart="10dp"
+                    android:paddingEnd="10dp"
                     android:singleLine="true"
                     android:textColor="#FFFFFF"
                     android:textColorHint="#9CA3AF"
-                    android:textSize="12sp" ></EditText>
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <androidx.recyclerview.widget.RecyclerView
@@ -295,7 +304,8 @@
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:paddingVertical="4dp" ></androidx>
+                android:paddingTop="4dp"
+                android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
