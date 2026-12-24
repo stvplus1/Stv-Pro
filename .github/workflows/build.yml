@@ -24,6 +24,1790 @@ jobs:
         with:
           gradle-version: '8.2'
 
+      - name: Clean workspace and create Gradle, Manifest and Java files
+        run: |
+          find . -mindepth 1 -maxdepth 1 ! -name '.git' ! -name '.github' ! -name 'README.md' -exec rm -rf {} +
+
+          mkdir -p app/src/main/java/com/stvplus/player/model
+          mkdir -p app/src/main/java/com/stvplus/player/data
+          mkdir -p app/src/main/java/com/stvplus/player/player
+          mkdir -p app/src/main/java/com/stvplus/player/ui
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/layout
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "STvPlus"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.2.0' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.stvplus.player'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.stvplus.player"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.recyclerview:recyclerview:1.3.2'
+
+              def media3_version = "1.4.1"
+              implementation "androidx.media3:media3-exoplayer:$media3_version"
+              implementation "androidx.media3:media3-exoplayer-hls:$media3_version"
+              implementation "androidx.media3:media3-exoplayer-dash:$media3_version"
+              implementation "androidx.media3:media3-ui:$media3_version"
+
+              implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+              implementation 'com.github.bumptech.glide:glide:4.16.0'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <uses-feature android:name="android.software.leanback" android:required="false" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="STv+ Pro Plus"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.AppCompat.NoActionBar"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/model/Channel.java
+          package com.stvplus.player.model;
+
+          public class Channel {
+              public int id;
+              public String name;
+              public String url;
+              public String logo;
+              public String group;
+              public String type;
+              public String referer;
+              public String userAgent;
+              public String drmKeyId;
+              public String drmKey;
+              public String watermark;
+              public String ticker;
+              public String epg;
+              public String epgImage;
+              public String bannerText;
+              public String bannerImg;
+              public String radioBg;
+
+              public boolean hasClearKey() {
+                  return drmKeyId != null && !drmKeyId.trim().isEmpty()
+                          && drmKey != null && !drmKey.trim().isEmpty();
+              }
+
+              public boolean isRadio() {
+                  String t = type == null ? "" : type.toLowerCase();
+                  String n = name == null ? "" : name.toLowerCase();
+                  return t.equals("radio") || t.equals("audio") || n.contains("radio") || n.contains("fm");
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/data/StorageManager.java
+          package com.stvplus.player.data;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import java.util.HashSet;
+          import java.util.Set;
+
+          public class StorageManager {
+              private static final String PREF_NAME = "stvplus_prefs";
+              private static final String KEY_SOURCE = "selected_source";
+              private static final String KEY_LAST_CH = "last_channel_id";
+              private static final String KEY_LAST_GRP = "last_group_name";
+              private static final String KEY_FAVS = "fav_channel_ids";
+
+              private final SharedPreferences prefs;
+
+              public StorageManager(Context context) {
+                  this.prefs = context.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+              }
+
+              public String getSelectedSource() {
+                  return prefs.getString(KEY_SOURCE, "firebase");
+              }
+
+              public void setSelectedSource(String source) {
+                  prefs.edit().putString(KEY_SOURCE, source).apply();
+              }
+
+              public int getLastChannelId() {
+                  return prefs.getInt(KEY_LAST_CH, -1);
+              }
+
+              public void setLastChannelId(int id) {
+                  prefs.edit().putInt(KEY_LAST_CH, id).apply();
+              }
+
+              public String getLastGroupName() {
+                  return prefs.getString(KEY_LAST_GRP, "هەمی");
+              }
+
+              public void setLastGroupName(String group) {
+                  prefs.edit().putString(KEY_LAST_GRP, group).apply();
+              }
+
+              public Set<String> getFavorites() {
+                  return new HashSet<>(prefs.getStringSet(KEY_FAVS, new HashSet<>()));
+              }
+
+              public boolean toggleFavorite(int channelId) {
+                  Set<String> favs = getFavorites();
+                  String key = String.valueOf(channelId);
+                  boolean added;
+                  if (favs.contains(key)) {
+                      favs.remove(key);
+                      added = false;
+                  } else {
+                      favs.add(key);
+                      added = true;
+                  }
+                  prefs.edit().putStringSet(KEY_FAVS, favs).apply();
+                  return added;
+              }
+
+              public boolean isFavorite(int channelId) {
+                  return prefs.getStringSet(KEY_FAVS, new HashSet<>()).contains(String.valueOf(channelId));
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/data/ChannelRepository.java
+          package com.stvplus.player.data;
+
+          import android.content.Context;
+          import android.os.Handler;
+          import android.os.Looper;
+          import androidx.annotation.NonNull;
+          import com.stvplus.player.model.Channel;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileReader;
+          import java.io.FileWriter;
+          import java.io.IOException;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Iterator;
+          import java.util.List;
+          import java.util.concurrent.TimeUnit;
+          import okhttp3.Call;
+          import okhttp3.Callback;
+          import okhttp3.OkHttpClient;
+          import okhttp3.Request;
+          import okhttp3.Response;
+
+          public class ChannelRepository {
+              public static final String FIREBASE_URL =
+                      "https://device-streaming-7f131ba4-default-rtdb.europe-west1.firebasedatabase.app/.json";
+              public static final String JSON_URL =
+                      "https://gist.githubusercontent.com/stvplus1/e74952cff0c8c6ce1699923db339eb0f/raw/77fd57e01b13bf99cd16432326086469b8e5f676/channels.json";
+
+              public interface LoadCallback {
+                  void onSuccess(List<Channel> channels, boolean fromCache);
+                  void onError(String message);
+              }
+
+              private final Context context;
+              private final OkHttpClient client;
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private Call activeCall;
+
+              public ChannelRepository(Context context) {
+                  this.context = context.getApplicationContext();
+                  this.client = new OkHttpClient.Builder()
+                          .connectTimeout(15, TimeUnit.SECONDS)
+                          .readTimeout(15, TimeUnit.SECONDS)
+                          .build();
+              }
+
+              public void fetchChannels(String source, LoadCallback callback) {
+                  if (activeCall != null) {
+                      activeCall.cancel();
+                  }
+                  String url = "firebase".equals(source) ? FIREBASE_URL : JSON_URL;
+                  Request request = new Request.Builder().url(url).build();
+
+                  activeCall = client.newCall(request);
+                  activeCall.enqueue(new Callback() {
+                      @Override
+                      public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                          if (call.isCanceled()) return;
+                          fallbackToCache(source, callback);
+                      }
+
+                      @Override
+                      public void onResponse(@NonNull Call call, @NonNull Response response) {
+                          try (Response res = response) {
+                              if (!res.isSuccessful() || res.body() == null) {
+                                  fallbackToCache(source, callback);
+                                  return;
+                              }
+                              String body = res.body().string();
+                              List<Channel> parsed = parseChannels(body, source);
+                              if (parsed.isEmpty()) {
+                                  fallbackToCache(source, callback);
+                                  return;
+                              }
+                              writeCache(source, body);
+                              mainHandler.post(() -> callback.onSuccess(parsed, false));
+                          } catch (Exception e) {
+                              fallbackToCache(source, callback);
+                          }
+                      }
+                  });
+              }
+
+              private void fallbackToCache(String source, LoadCallback callback) {
+                  String cached = readCache(source);
+                  if (cached != null) {
+                      try {
+                          List<Channel> parsed = parseChannels(cached, source);
+                          if (!parsed.isEmpty()) {
+                              mainHandler.post(() -> callback.onSuccess(parsed, true));
+                              return;
+                          }
+                      } catch (Exception ignored) { }
+                  }
+                  mainHandler.post(() -> callback.onError("ئینتەرنێت یا خاڤە یان داتا خەلەتن"));
+              }
+
+              private List<Channel> parseChannels(String raw, String source) throws Exception {
+                  String trimmed = raw.trim();
+                  JSONArray array = new JSONArray();
+
+                  if (trimmed.startsWith("[")) {
+                      array = new JSONArray(trimmed);
+                  } else if (trimmed.startsWith("{")) {
+                      JSONObject root = new JSONObject(trimmed);
+                      boolean foundArray = false;
+                      Iterator<String> keys = root.keys();
+                      while (keys.hasNext()) {
+                          Object val = root.opt(keys.next());
+                          if (val instanceof JSONArray) {
+                              JSONArray sub = (JSONArray) val;
+                              for (int i = 0; i < sub.length(); i++) array.put(sub.opt(i));
+                              foundArray = true;
+                          }
+                      }
+                      if (!foundArray) {
+                          keys = root.keys();
+                          while (keys.hasNext()) {
+                              Object val = root.opt(keys.next());
+                              if (val instanceof JSONObject) array.put(val);
+                          }
+                      }
+                  }
+
+                  List<Channel> result = new ArrayList<>();
+                  for (int i = 0; i < array.length(); i++) {
+                      JSONObject obj = array.optJSONObject(i);
+                      if (obj == null) continue;
+
+                      String streamUrl = firstNonEmpty(obj, "url", "Url", "link", "Link", "stream_url", "stream");
+                      if (streamUrl.isEmpty()) continue;
+
+                      Channel ch = new Channel();
+                      ch.id = obj.optInt("id", obj.optInt("Id", i + 1));
+                      ch.name = firstNonEmpty(obj, "name", "Name", "title", "Title", "tvg_name");
+                      if (ch.name.isEmpty()) ch.name = "کەناڵ " + (i + 1);
+                      ch.url = streamUrl;
+                      ch.logo = firstNonEmpty(obj, "logo", "Logo", "icon", "Icon");
+                      String rawGroup = firstNonEmpty(obj, "group", "Group", "category", "Category");
+                      if (rawGroup.isEmpty()) rawGroup = "فیلم";
+                      ch.group = "firebase".equals(source) ? normalizeGroup(rawGroup) : rawGroup;
+
+                      ch.type = firstNonEmpty(obj, "type", "Type");
+                      ch.referer = firstNonEmpty(obj, "referer", "Referer");
+                      ch.userAgent = firstNonEmpty(obj, "userAgent", "user_agent", "User-Agent");
+                      ch.drmKeyId = firstNonEmpty(obj, "drmKeyId", "drm_key_id", "keyId");
+                      ch.drmKey = firstNonEmpty(obj, "drmKey", "drm_key", "key");
+                      ch.watermark = firstNonEmpty(obj, "watermark");
+                      ch.ticker = firstNonEmpty(obj, "ticker");
+                      ch.epg = firstNonEmpty(obj, "epg");
+                      ch.epgImage = firstNonEmpty(obj, "epg_image");
+                      ch.bannerText = firstNonEmpty(obj, "banner_text");
+                      ch.bannerImg = firstNonEmpty(obj, "banner_img");
+                      ch.radioBg = firstNonEmpty(obj, "radio_bg");
+
+                      result.add(ch);
+                  }
+
+                  Collections.sort(result, (a, b) -> Integer.compare(a.id, b.id));
+                  return result;
+              }
+
+              private String normalizeGroup(String raw) {
+                  String u = raw.toUpperCase();
+                  if (u.contains("KURD") || raw.equals("کوردستان") || raw.equals("کوردی")) return "KURDISH";
+                  if (u.contains("SPORT") || raw.equals("وەرزش") || raw.equals("وەرزشی")) return "SPORTS";
+                  if (u.contains("ARAB") || raw.equals("عەرەبی") || raw.equals("عەرەب")) return "ARABIC";
+                  if (u.contains("TURK") || raw.equals("تورکی") || raw.equals("تورکیا")) return "TURKISH";
+                  if (u.contains("PERS") || raw.equals("فارسی") || raw.equals("ئێران")) return "PERSIAN";
+                  if (u.contains("KID") || raw.equals("منداڵان") || raw.equals("زارۆک")) return "KIDS";
+                  if (u.contains("OSN")) return "OSN";
+                  if (u.contains("GLOBAL") || raw.equals("جیهانی") || raw.equals("بیانی")) return "GLOBAL";
+                  if (u.contains("MOVIE") || raw.equals("فیلم") || raw.equals("سینەما")) return "MOVIES";
+                  if (u.contains("ISLAM") || raw.equals("ئاینی") || raw.equals("ئایینی")) return "ISLAMIC";
+                  if (raw.equals("ناڤخۆیی") || raw.equals("ناوخۆیی")) return "LOCAL";
+                  if (u.contains("DOC") || raw.equals("بەڵگەنامەیی") || raw.equals("دیکۆمێنتاری")) return "DOCUMENTARY";
+                  return raw;
+              }
+
+              private String firstNonEmpty(JSONObject obj, String... keys) {
+                  for (String k : keys) {
+                      if (!obj.isNull(k)) {
+                          String v = obj.optString(k, "").trim();
+                          if (!v.isEmpty()) return v;
+                      }
+                  }
+                  return "";
+              }
+
+              private File getCacheFile(String source) {
+                  return new File(context.getCacheDir(), "channels_cache_" + source + ".json");
+              }
+
+              private void writeCache(String source, String data) {
+                  try (FileWriter fw = new FileWriter(getCacheFile(source))) {
+                      fw.write(data);
+                  } catch (IOException ignored) { }
+              }
+
+              private String readCache(String source) {
+                  File file = getCacheFile(source);
+                  if (!file.exists()) return null;
+                  StringBuilder sb = new StringBuilder();
+                  try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+                      String line;
+                      while ((line = br.readLine()) != null) sb.append(line);
+                      return sb.toString();
+                  } catch (IOException e) {
+                      return null;
+                  }
+              }
+
+              public void cancel() {
+                  if (activeCall != null) activeCall.cancel();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/player/PlayerController.java
+          package com.stvplus.player.player;
+
+          import android.content.Context;
+          import android.net.Uri;
+          import android.util.Base64;
+          import androidx.annotation.NonNull;
+          import androidx.annotation.OptIn;
+          import androidx.media3.common.C;
+          import androidx.media3.common.Format;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.MimeTypes;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.Player;
+          import androidx.media3.common.Tracks;
+          import androidx.media3.common.VideoSize;
+          import androidx.media3.common.util.UnstableApi;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.DefaultLoadControl;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.dash.DashMediaSource;
+          import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
+          import androidx.media3.exoplayer.drm.DrmSessionManager;
+          import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
+          import androidx.media3.exoplayer.drm.LocalMediaDrmCallback;
+          import androidx.media3.exoplayer.hls.HlsMediaSource;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.exoplayer.source.MediaSource;
+          import androidx.media3.ui.AspectRatioFrameLayout;
+          import androidx.media3.ui.PlayerView;
+          import com.stvplus.player.model.Channel;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.nio.charset.StandardCharsets;
+          import java.util.HashMap;
+          import java.util.Map;
+
+          @OptIn(markerClass = UnstableApi.class)
+          public class PlayerController {
+              private static final String DEFAULT_USER_AGENT = "And$MyTV";
+
+              public interface Callback {
+                  void onBuffering();
+                  void onReady();
+                  void onError(String reason);
+                  void onVideoSize(int width, int height);
+                  void onCodecInfo(String codecSummary);
+              }
+
+              private final Context context;
+              private final PlayerView playerView;
+              private final Callback callback;
+              private ExoPlayer player;
+              private int resizeModeIndex = 0;
+
+              public PlayerController(Context context, PlayerView playerView, Callback callback) {
+                  this.context = context.getApplicationContext();
+                  this.playerView = playerView;
+                  this.callback = callback;
+              }
+
+              private void ensurePlayer() {
+                  if (player != null) return;
+
+                  DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                          .setBufferDurationsMs(
+                                  15_000,
+                                  30_000,
+                                  1_500,
+                                  3_000
+                          )
+                          .setPrioritizeTimeOverSizeThresholds(true)
+                          .build();
+
+                  player = new ExoPlayer.Builder(context)
+                          .setLoadControl(loadControl)
+                          .build();
+
+                  player.addListener(new Player.Listener() {
+                      @Override
+                      public void onPlaybackStateChanged(int state) {
+                          if (state == Player.STATE_BUFFERING) {
+                              callback.onBuffering();
+                          } else if (state == Player.STATE_READY) {
+                              callback.onReady();
+                          }
+                      }
+
+                      @Override
+                      public void onVideoSizeChanged(@NonNull VideoSize videoSize) {
+                          if (videoSize.width > 0 && videoSize.height > 0) {
+                              callback.onVideoSize(videoSize.width, videoSize.height);
+                          }
+                      }
+
+                      @Override
+                      public void onTracksChanged(@NonNull Tracks tracks) {
+                          String videoCodec = "";
+                          String audioCodec = "";
+                          for (Tracks.Group group : tracks.getGroups()) {
+                              if (!group.isSelected()) continue;
+                              for (int i = 0; i < group.length; i++) {
+                                  if (!group.isTrackSelected(i)) continue;
+                                  Format f = group.getTrackFormat(i);
+                                  if (group.getType() == C.TRACK_TYPE_VIDEO && videoCodec.isEmpty()) {
+                                      videoCodec = shortCodec(f.sampleMimeType);
+                                  } else if (group.getType() == C.TRACK_TYPE_AUDIO && audioCodec.isEmpty()) {
+                                      audioCodec = shortCodec(f.sampleMimeType);
+                                  }
+                              }
+                          }
+                          String summary = videoCodec.isEmpty() ? audioCodec
+                                  : (audioCodec.isEmpty() ? videoCodec : videoCodec + "/" + audioCodec);
+                          if (!summary.isEmpty()) callback.onCodecInfo(summary);
+                      }
+
+                      @Override
+                      public void onPlayerError(@NonNull PlaybackException error) {
+                          callback.onError(error.getErrorCodeName());
+                      }
+                  });
+
+                  playerView.setPlayer(player);
+                  applyResizeMode();
+              }
+
+              public void play(Channel ch) {
+                  if (ch == null || ch.url == null || ch.url.trim().isEmpty()) {
+                      callback.onError("INVALID_URL");
+                      return;
+                  }
+                  ensurePlayer();
+                  callback.onBuffering();
+
+                  Map<String, String> headers = new HashMap<>();
+                  if (ch.referer != null && !ch.referer.trim().isEmpty()) {
+                      headers.put("Referer", ch.referer.trim());
+                  }
+                  String ua = (ch.userAgent != null && !ch.userAgent.trim().isEmpty())
+                          ? ch.userAgent.trim() : DEFAULT_USER_AGENT;
+
+                  DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                          .setUserAgent(ua)
+                          .setDefaultRequestProperties(headers)
+                          .setAllowCrossProtocolRedirects(true)
+                          .setConnectTimeoutMs(15_000)
+                          .setReadTimeoutMs(15_000);
+
+                  DrmSessionManager drmManager = null;
+                  if (ch.hasClearKey()) {
+                      drmManager = buildClearKeyManager(ch.drmKeyId, ch.drmKey);
+                  }
+
+                  String url = ch.url.trim();
+                  String lowerUrl = url.toLowerCase();
+                  String type = ch.type == null ? "" : ch.type.trim().toLowerCase();
+
+                  boolean isDash = type.equals("dash") || type.equals("shaka")
+                          || lowerUrl.contains(".mpd") || (ch.hasClearKey() && !lowerUrl.contains(".m3u8"));
+                  boolean isHls = type.equals("hls") || lowerUrl.contains(".m3u8");
+
+                  MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
+                  MediaSource mediaSource;
+                  final DrmSessionManager finalDrm = drmManager;
+
+                  if (isDash) {
+                      itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD);
+                      DashMediaSource.Factory factory = new DashMediaSource.Factory(httpFactory);
+                      if (finalDrm != null) factory.setDrmSessionManagerProvider(item -> finalDrm);
+                      mediaSource = factory.createMediaSource(itemBuilder.build());
+                  } else if (isHls) {
+                      itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
+                      HlsMediaSource.Factory factory = new HlsMediaSource.Factory(httpFactory);
+                      if (finalDrm != null) factory.setDrmSessionManagerProvider(item -> finalDrm);
+                      mediaSource = factory.createMediaSource(itemBuilder.build());
+                  } else {
+                      DefaultMediaSourceFactory factory = new DefaultMediaSourceFactory(httpFactory);
+                      if (finalDrm != null) factory.setDrmSessionManagerProvider(item -> finalDrm);
+                      mediaSource = factory.createMediaSource(itemBuilder.build());
+                  }
+
+                  player.setMediaSource(mediaSource);
+                  player.prepare();
+                  player.setPlayWhenReady(true);
+              }
+
+              private DrmSessionManager buildClearKeyManager(String keyId, String key) {
+                  try {
+                      JSONObject keyObj = new JSONObject();
+                      keyObj.put("kty", "oct");
+                      keyObj.put("kid", toBase64Url(keyId));
+                      keyObj.put("k", toBase64Url(key));
+
+                      JSONArray keysArr = new JSONArray();
+                      keysArr.put(keyObj);
+
+                      JSONObject license = new JSONObject();
+                      license.put("keys", keysArr);
+                      license.put("type", "temporary");
+
+                      byte[] responseBytes = license.toString().getBytes(StandardCharsets.UTF_8);
+                      LocalMediaDrmCallback drmCallback = new LocalMediaDrmCallback(responseBytes);
+
+                      return new DefaultDrmSessionManager.Builder()
+                              .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                              .setMultiSession(false)
+                              .build(drmCallback);
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              private String toBase64Url(String input) {
+                  String clean = input.trim().replace("-", "").replace(" ", "");
+                  if (clean.matches("[0-9a-fA-F]+") && clean.length() % 2 == 0) {
+                      byte[] bytes = new byte[clean.length() / 2];
+                      for (int i = 0; i < clean.length(); i += 2) {
+                          bytes[i / 2] = (byte) Integer.parseInt(clean.substring(i, i + 2), 16);
+                      }
+                      return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+                  }
+                  return input.trim().replace("=", "");
+              }
+
+              private String shortCodec(String mime) {
+                  if (mime == null) return "";
+                  if (mime.contains("avc")) return "h264";
+                  if (mime.contains("hevc")) return "hevc";
+                  if (mime.contains("mp4a")) return "aac";
+                  if (mime.contains("ac3")) return "ac3";
+                  if (mime.contains("eac3")) return "eac3";
+                  return mime.substring(mime.indexOf('/') + 1);
+              }
+
+              public String cycleResizeMode() {
+                  resizeModeIndex = (resizeModeIndex + 1) % 3;
+                  applyResizeMode();
+                  return getResizeLabel();
+              }
+
+              public String getResizeLabel() {
+                  return resizeModeIndex == 1 ? "FILL" : (resizeModeIndex == 2 ? "ZOOM" : "FIT");
+              }
+
+              private void applyResizeMode() {
+                  if (resizeModeIndex == 1) {
+                      playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
+                  } else if (resizeModeIndex == 2) {
+                      playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+                  } else {
+                      playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+                  }
+              }
+
+              public void release() {
+                  playerView.setPlayer(null);
+                  if (player != null) {
+                      player.release();
+                      player = null;
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/GroupAdapter.java
+          package com.stvplus.player.ui;
+
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.TextView;
+          import androidx.annotation.NonNull;
+          import androidx.recyclerview.widget.RecyclerView;
+          import com.stvplus.player.R;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.VH> {
+              public static class GroupItem {
+                  public final String name;
+                  public final int count;
+                  public GroupItem(String name, int count) {
+                      this.name = name;
+                      this.count = count;
+                  }
+              }
+
+              public interface OnGroupSelected {
+                  void onSelect(GroupItem item, int position);
+              }
+
+              private final List<GroupItem> items = new ArrayList<>();
+              private final OnGroupSelected listener;
+              private String selectedGroup = "هەمی";
+
+              public GroupAdapter(OnGroupSelected listener) {
+                  this.listener = listener;
+              }
+
+              public void submitList(List<GroupItem> list, String selectedGroup) {
+                  this.items.clear();
+                  this.items.addAll(list);
+                  this.selectedGroup = selectedGroup;
+                  notifyDataSetChanged();
+              }
+
+              @NonNull
+              @Override
+              public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                  View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_group, parent, false);
+                  return new VH(v);
+              }
+
+              @Override
+              public void onBindViewHolder(@NonNull VH h, int pos) {
+                  GroupItem item = items.get(pos);
+                  h.tvName.setText(item.name);
+                  h.tvCount.setText(String.valueOf(item.count));
+                  h.itemView.setActivated(item.name.equals(selectedGroup));
+                  h.itemView.setOnClickListener(v -> {
+                      int adapterPos = h.getBindingAdapterPosition();
+                      if (adapterPos == RecyclerView.NO_POSITION) return;
+                      selectedGroup = item.name;
+                      notifyDataSetChanged();
+                      listener.onSelect(item, adapterPos);
+                  });
+              }
+
+              @Override
+              public int getItemCount() {
+                  return items.size();
+              }
+
+              static class VH extends RecyclerView.ViewHolder {
+                  TextView tvName, tvCount;
+                  VH(@NonNull View v) {
+                      super(v);
+                      tvName = v.findViewById(R.id.tvGroupName);
+                      tvCount = v.findViewById(R.id.tvGroupCount);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/ChannelAdapter.java
+          package com.stvplus.player.ui;
+
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.ImageView;
+          import android.widget.TextView;
+          import androidx.annotation.NonNull;
+          import androidx.recyclerview.widget.RecyclerView;
+          import com.bumptech.glide.Glide;
+          import com.bumptech.glide.load.engine.DiskCacheStrategy;
+          import com.stvplus.player.R;
+          import com.stvplus.player.model.Channel;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
+              public interface OnChannelAction {
+                  void onPlay(Channel channel, int position);
+                  void onToggleFavorite(Channel channel);
+              }
+
+              private final List<Channel> items = new ArrayList<>();
+              private final OnChannelAction listener;
+              private int playingId = -1;
+
+              public ChannelAdapter(OnChannelAction listener) {
+                  this.listener = listener;
+              }
+
+              public void submitList(List<Channel> list, int playingId) {
+                  this.items.clear();
+                  this.items.addAll(list);
+                  this.playingId = playingId;
+                  notifyDataSetChanged();
+              }
+
+              public void setPlayingId(int playingId) {
+                  this.playingId = playingId;
+                  notifyDataSetChanged();
+              }
+
+              @NonNull
+              @Override
+              public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                  View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_channel, parent, false);
+                  return new VH(v);
+              }
+
+              @Override
+              public void onBindViewHolder(@NonNull VH h, int pos) {
+                  Channel ch = items.get(pos);
+                  h.tvName.setText(ch.name);
+                  boolean isPlaying = ch.id == playingId;
+                  h.itemView.setActivated(isPlaying);
+                  h.tvArrow.setVisibility(isPlaying ? View.VISIBLE : View.INVISIBLE);
+
+                  if (ch.logo != null && !ch.logo.trim().isEmpty()) {
+                      Glide.with(h.itemView.getContext())
+                              .load(ch.logo)
+                              .override(96, 96)
+                              .centerInside()
+                              .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                              .placeholder(android.R.drawable.ic_media_play)
+                              .error(android.R.drawable.ic_media_play)
+                              .into(h.ivLogo);
+                  } else {
+                      Glide.with(h.itemView.getContext()).clear(h.ivLogo);
+                      h.ivLogo.setImageResource(android.R.drawable.ic_media_play);
+                  }
+
+                  h.itemView.setOnClickListener(v -> {
+                      int adapterPos = h.getBindingAdapterPosition();
+                      if (adapterPos == RecyclerView.NO_POSITION) return;
+                      listener.onPlay(ch, adapterPos);
+                  });
+                  h.itemView.setOnLongClickListener(v -> {
+                      listener.onToggleFavorite(ch);
+                      return true;
+                  });
+              }
+
+              @Override
+              public int getItemCount() {
+                  return items.size();
+              }
+
+              static class VH extends RecyclerView.ViewHolder {
+                  ImageView ivLogo;
+                  TextView tvName, tvArrow;
+                  VH(@NonNull View v) {
+                      super(v);
+                      ivLogo = v.findViewById(R.id.ivChLogo);
+                      tvName = v.findViewById(R.id.tvChName);
+                      tvArrow = v.findViewById(R.id.tvChArrow);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/MainActivity.java
+          package com.stvplus.player;
+
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.Editable;
+          import android.text.TextWatcher;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.ImageView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.media3.ui.PlayerView;
+          import androidx.recyclerview.widget.LinearLayoutManager;
+          import androidx.recyclerview.widget.RecyclerView;
+          import com.bumptech.glide.Glide;
+          import com.stvplus.player.data.ChannelRepository;
+          import com.stvplus.player.data.StorageManager;
+          import com.stvplus.player.model.Channel;
+          import com.stvplus.player.player.PlayerController;
+          import com.stvplus.player.ui.ChannelAdapter;
+          import com.stvplus.player.ui.GroupAdapter;
+          import java.util.ArrayList;
+          import java.util.LinkedHashMap;
+          import java.util.List;
+          import java.util.Map;
+
+          public class MainActivity extends AppCompatActivity {
+              private static final String GRP_ALL = "هەمی";
+              private static final String GRP_FAV = "دڵخواز";
+
+              private StorageManager storage;
+              private ChannelRepository repository;
+              private PlayerController playerController;
+
+              private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups;
+              private TextView tvLoader, tvIbName, tvIbRes, tvIbCodec;
+              private ImageView ivIbLogo;
+              private Button btnFit, btnSrcFirebase, btnSrcJson, btnToggleGroups;
+              private EditText etSearch;
+              private RecyclerView rvGroups, rvChannels;
+
+              private GroupAdapter groupAdapter;
+              private ChannelAdapter channelAdapter;
+
+              private final List<Channel> allChannels = new ArrayList<>();
+              private final List<Channel> filteredChannels = new ArrayList<>();
+              private String selectedGroup = GRP_ALL;
+              private Channel currentChannel = null;
+              private int currentPlayIndex = -1;
+
+              private final Handler uiHandler = new Handler(Looper.getMainLooper());
+              private final Runnable hideInfoBarTask = () -> infoBar.setVisibility(View.GONE);
+              private final Runnable hideMenuTask = () -> setMenuVisible(false, false);
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  setContentView(R.layout.activity_main);
+
+                  storage = new StorageManager(this);
+                  repository = new ChannelRepository(this);
+                  selectedGroup = storage.getLastGroupName();
+
+                  bindViews();
+                  setupPlayer();
+                  setupAdapters();
+                  setupListeners();
+                  loadSource(storage.getSelectedSource());
+              }
+
+              private void bindViews() {
+                  loaderBox = findViewById(R.id.loaderBox);
+                  tvLoader = findViewById(R.id.tvLoader);
+                  errorScreen = findViewById(R.id.errorScreen);
+                  infoBar = findViewById(R.id.infoBar);
+                  menuOverlay = findViewById(R.id.menuOverlay);
+                  colGroups = findViewById(R.id.colGroups);
+                  tvIbName = findViewById(R.id.tvIbName);
+                  tvIbRes = findViewById(R.id.tvIbRes);
+                  tvIbCodec = findViewById(R.id.tvIbCodec);
+                  ivIbLogo = findViewById(R.id.ivIbLogo);
+                  btnFit = findViewById(R.id.btnFit);
+                  btnSrcFirebase = findViewById(R.id.btnSrcFirebase);
+                  btnSrcJson = findViewById(R.id.btnSrcJson);
+                  btnToggleGroups = findViewById(R.id.btnToggleGroups);
+                  etSearch = findViewById(R.id.etSearch);
+                  rvGroups = findViewById(R.id.rvGroups);
+                  rvChannels = findViewById(R.id.rvChannels);
+              }
+
+              private void setupPlayer() {
+                  PlayerView playerView = findViewById(R.id.playerView);
+                  playerView.setOnClickListener(v ->
+                          setMenuVisible(menuOverlay.getVisibility() != View.VISIBLE, false));
+
+                  playerController = new PlayerController(this, playerView, new PlayerController.Callback() {
+                      @Override
+                      public void onBuffering() {
+                          errorScreen.setVisibility(View.GONE);
+                          loaderBox.setVisibility(View.VISIBLE);
+                      }
+
+                      @Override
+                      public void onReady() {
+                          loaderBox.setVisibility(View.GONE);
+                          errorScreen.setVisibility(View.GONE);
+                      }
+
+                      @Override
+                      public void onError(String reason) {
+                          loaderBox.setVisibility(View.GONE);
+                          errorScreen.setVisibility(View.VISIBLE);
+                          Toast.makeText(MainActivity.this, "کەناڵ کار ناکەت: " + reason, Toast.LENGTH_SHORT).show();
+                      }
+
+                      @Override
+                      public void onVideoSize(int width, int height) {
+                          tvIbRes.setText(width + " × " + height);
+                      }
+
+                      @Override
+                      public void onCodecInfo(String codecSummary) {
+                          tvIbCodec.setText(codecSummary);
+                      }
+                  });
+              }
+
+              private void setupAdapters() {
+                  rvGroups.setLayoutManager(new LinearLayoutManager(this));
+                  rvGroups.setHasFixedSize(true);
+                  groupAdapter = new GroupAdapter((item, pos) -> {
+                      selectedGroup = item.name;
+                      storage.setLastGroupName(selectedGroup);
+                      btnToggleGroups.setText(selectedGroup);
+                      applyFilter();
+                      colGroups.setVisibility(View.GONE);
+                      focusChannelAt(0);
+                      resetMenuTimer();
+                  });
+                  rvGroups.setAdapter(groupAdapter);
+
+                  rvChannels.setLayoutManager(new LinearLayoutManager(this));
+                  rvChannels.setHasFixedSize(true);
+                  channelAdapter = new ChannelAdapter(new ChannelAdapter.OnChannelAction() {
+                      @Override
+                      public void onPlay(Channel channel, int position) {
+                          playChannel(channel, position);
+                          setMenuVisible(false, false);
+                      }
+
+                      @Override
+                      public void onToggleFavorite(Channel channel) {
+                          boolean added = storage.toggleFavorite(channel.id);
+                          Toast.makeText(MainActivity.this,
+                                  added ? "زێدەبوو بۆ دڵخوازان" : "ژ دڵخوازان هاتە لادان",
+                                  Toast.LENGTH_SHORT).show();
+                          rebuildGroups();
+                          if (GRP_FAV.equals(selectedGroup)) applyFilter();
+                      }
+                  });
+                  rvChannels.setAdapter(channelAdapter);
+              }
+
+              private void setupListeners() {
+                  btnFit.setOnClickListener(v -> {
+                      String label = playerController.cycleResizeMode();
+                      btnFit.setText(label);
+                      showInfoBarTemp();
+                  });
+
+                  btnSrcFirebase.setOnClickListener(v -> switchSource("firebase"));
+                  btnSrcJson.setOnClickListener(v -> switchSource("json"));
+
+                  btnToggleGroups.setOnClickListener(v -> {
+                      boolean show = colGroups.getVisibility() != View.VISIBLE;
+                      colGroups.setVisibility(show ? View.VISIBLE : View.GONE);
+                      if (show) rvGroups.requestFocus();
+                      resetMenuTimer();
+                  });
+
+                  etSearch.addTextChangedListener(new TextWatcher() {
+                      @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                      @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                      @Override
+                      public void afterTextChanged(Editable s) {
+                          applyFilter();
+                          resetMenuTimer();
+                      }
+                  });
+              }
+
+              private void switchSource(String source) {
+                  if (source.equals(storage.getSelectedSource())) return;
+                  storage.setSelectedSource(source);
+                  Toast.makeText(this, "ژێدەر هاتە گوهۆڕین بۆ " + source.toUpperCase(), Toast.LENGTH_SHORT).show();
+                  selectedGroup = GRP_ALL;
+                  loadSource(source);
+              }
+
+              private void loadSource(String source) {
+                  btnSrcFirebase.setActivated("firebase".equals(source));
+                  btnSrcJson.setActivated("json".equals(source));
+                  loaderBox.setVisibility(View.VISIBLE);
+                  tvLoader.setText("تکایە چاڤەڕێ بە...");
+
+                  repository.fetchChannels(source, new ChannelRepository.LoadCallback() {
+                      @Override
+                      public void onSuccess(List<Channel> channels, boolean fromCache) {
+                          if (isFinishing() || isDestroyed()) return;
+                          if (fromCache) {
+                              Toast.makeText(MainActivity.this,
+                                      "ئینتەرنێت یا خاڤە، کەناڵێن سەیڤکری هاتنە ڤەکرن",
+                                      Toast.LENGTH_SHORT).show();
+                          }
+                          allChannels.clear();
+                          allChannels.addAll(channels);
+                          rebuildGroups();
+                          applyFilter();
+
+                          int lastId = storage.getLastChannelId();
+                          int target = 0;
+                          for (int i = 0; i < filteredChannels.size(); i++) {
+                              if (filteredChannels.get(i).id == lastId) {
+                                  target = i;
+                                  break;
+                              }
+                          }
+                          if (!filteredChannels.isEmpty()) {
+                              playChannel(filteredChannels.get(target), target);
+                          } else if (!allChannels.isEmpty()) {
+                              selectedGroup = GRP_ALL;
+                              applyFilter();
+                              playChannel(filteredChannels.get(0), 0);
+                          } else {
+                              loaderBox.setVisibility(View.GONE);
+                          }
+                      }
+
+                      @Override
+                      public void onError(String message) {
+                          if (isFinishing() || isDestroyed()) return;
+                          loaderBox.setVisibility(View.GONE);
+                          Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                      }
+                  });
+              }
+
+              private void rebuildGroups() {
+                  Map<String, Integer> counts = new LinkedHashMap<>();
+                  counts.put(GRP_ALL, allChannels.size());
+                  counts.put(GRP_FAV, storage.getFavorites().size());
+                  for (Channel ch : allChannels) {
+                      int c = counts.containsKey(ch.group) ? counts.get(ch.group) : 0;
+                      counts.put(ch.group, c + 1);
+                  }
+                  if (!counts.containsKey(selectedGroup)) selectedGroup = GRP_ALL;
+                  btnToggleGroups.setText(selectedGroup);
+
+                  List<GroupAdapter.GroupItem> list = new ArrayList<>();
+                  for (Map.Entry<String, Integer> e : counts.entrySet()) {
+                      list.add(new GroupAdapter.GroupItem(e.getKey(), e.getValue()));
+                  }
+                  groupAdapter.submitList(list, selectedGroup);
+              }
+
+              private void applyFilter() {
+                  String query = etSearch.getText() == null ? "" : etSearch.getText().toString().trim().toLowerCase();
+                  filteredChannels.clear();
+                  for (Channel ch : allChannels) {
+                      boolean matchGroup;
+                      if (GRP_ALL.equals(selectedGroup)) matchGroup = true;
+                      else if (GRP_FAV.equals(selectedGroup)) matchGroup = storage.isFavorite(ch.id);
+                      else matchGroup = selectedGroup.equals(ch.group);
+
+                      if (matchGroup && (query.isEmpty() || ch.name.toLowerCase().contains(query))) {
+                          filteredChannels.add(ch);
+                      }
+                  }
+                  channelAdapter.submitList(filteredChannels, currentChannel != null ? currentChannel.id : -1);
+              }
+
+              private void playChannel(Channel ch, int index) {
+                  currentChannel = ch;
+                  currentPlayIndex = index;
+                  storage.setLastChannelId(ch.id);
+                  tvLoader.setText("لۆدینگ " + ch.name + "...");
+                  tvIbName.setText(ch.name);
+                  tvIbRes.setText("---");
+                  tvIbCodec.setText("---");
+                  btnFit.setText(playerController.getResizeLabel());
+
+                  if (ch.logo != null && !ch.logo.trim().isEmpty()) {
+                      Glide.with(this).load(ch.logo).override(96, 96).centerInside()
+                              .placeholder(android.R.drawable.ic_media_play).into(ivIbLogo);
+                  } else {
+                      ivIbLogo.setImageResource(android.R.drawable.ic_media_play);
+                  }
+
+                  channelAdapter.setPlayingId(ch.id);
+                  showInfoBarTemp();
+                  playerController.play(ch);
+              }
+
+              private void setMenuVisible(boolean show, boolean showGroups) {
+                  menuOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
+                  colGroups.setVisibility(show && showGroups ? View.VISIBLE : View.GONE);
+                  if (show) {
+                      infoBar.setVisibility(View.GONE);
+                      uiHandler.removeCallbacks(hideInfoBarTask);
+                      int focusIdx = Math.max(0, currentPlayIndex);
+                      focusChannelAt(focusIdx);
+                      resetMenuTimer();
+                  } else {
+                      uiHandler.removeCallbacks(hideMenuTask);
+                      showInfoBarTemp();
+                  }
+              }
+
+              private void focusChannelAt(int pos) {
+                  if (filteredChannels.isEmpty()) return;
+                  int safePos = Math.max(0, Math.min(pos, filteredChannels.size() - 1));
+                  LinearLayoutManager lm = (LinearLayoutManager) rvChannels.getLayoutManager();
+                  if (lm != null) lm.scrollToPositionWithOffset(safePos, 120);
+                  rvChannels.post(() -> {
+                      RecyclerView.ViewHolder vh = rvChannels.findViewHolderForAdapterPosition(safePos);
+                      if (vh != null) vh.itemView.requestFocus();
+                  });
+              }
+
+              private void showInfoBarTemp() {
+                  infoBar.setVisibility(View.VISIBLE);
+                  uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.postDelayed(hideInfoBarTask, 6_000);
+              }
+
+              private void resetMenuTimer() {
+                  uiHandler.removeCallbacks(hideMenuTask);
+                  if (menuOverlay.getVisibility() == View.VISIBLE && !etSearch.hasFocus()) {
+                      uiHandler.postDelayed(hideMenuTask, 12_000);
+                  }
+              }
+
+              @Override
+              public boolean dispatchKeyEvent(KeyEvent event) {
+                  if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                      int code = event.getKeyCode();
+                      boolean menuOpen = menuOverlay.getVisibility() == View.VISIBLE;
+
+                      if (!menuOpen) {
+                          if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                              setMenuVisible(true, false);
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                              if (currentPlayIndex < filteredChannels.size() - 1) {
+                                  playChannel(filteredChannels.get(currentPlayIndex + 1), currentPlayIndex + 1);
+                              }
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                              if (currentPlayIndex > 0) {
+                                  playChannel(filteredChannels.get(currentPlayIndex - 1), currentPlayIndex - 1);
+                              }
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                              showInfoBarTemp();
+                              btnFit.requestFocus();
+                              return true;
+                          }
+                      } else {
+                          resetMenuTimer();
+                          if (code == KeyEvent.KEYCODE_BACK) {
+                              if (colGroups.getVisibility() == View.VISIBLE) {
+                                  colGroups.setVisibility(View.GONE);
+                                  focusChannelAt(currentPlayIndex);
+                              } else {
+                                  setMenuVisible(false, false);
+                              }
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_LEFT && rvChannels.hasFocus()) {
+                              colGroups.setVisibility(View.VISIBLE);
+                              rvGroups.requestFocus();
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && rvGroups.hasFocus()) {
+                              colGroups.setVisibility(View.GONE);
+                              focusChannelAt(currentPlayIndex);
+                              return true;
+                          }
+                      }
+                  }
+                  return super.dispatchKeyEvent(event);
+              }
+
+              @Override
+              protected void onStart() {
+                  super.onStart();
+                  if (currentChannel != null) {
+                      playerController.play(currentChannel);
+                  }
+              }
+
+              @Override
+              protected void onStop() {
+                  super.onStop();
+                  playerController.release();
+              }
+
+              @Override
+              protected void onDestroy() {
+                  super.onDestroy();
+                  repository.cancel();
+                  uiHandler.removeCallbacksAndMessages(null);
+                  playerController.release();
+              }
+          }
+          EOF
+
+      - name: Create XML drawable and layout files
+        run: |
+          cat << 'EOF' > app/src/main/res/drawable/bg_channel_item.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#EB141822" />
+                      <stroke android:width="1.5dp" android:color="#EF233C" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item android:state_activated="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#18FFFFFF" />
+                      <stroke android:width="1dp" android:color="#2EFFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="@android:color/transparent" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_group_item.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#3DEF233C" />
+                      <stroke android:width="1.5dp" android:color="#EF233C" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item android:state_activated="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#26EF233C" />
+                      <stroke android:width="1dp" android:color="#EF233C" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#0DFFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_fit_btn.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#DC2626" />
+                      <stroke android:width="1.5dp" android:color="#FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#38DC2626" />
+                      <stroke android:width="1.5dp" android:color="#EF4444" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/item_group.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layout_marginStart="10dp"
+              android:layout_marginTop="4dp"
+              android:layout_marginEnd="10dp"
+              android:layout_marginBottom="4dp"
+              android:background="@drawable/bg_group_item"
+              android:clickable="true"
+              android:focusable="true"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:paddingStart="14dp"
+              android:paddingTop="10dp"
+              android:paddingEnd="14dp"
+              android:paddingBottom="10dp">
+
+              <TextView
+                  android:id="@+id/tvGroupName"
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_weight="1"
+                  android:ellipsize="end"
+                  android:maxLines="1"
+                  android:textColor="#F1F5F9"
+                  android:textSize="14sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/tvGroupCount"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="8dp"
+                  android:textColor="#94A3B8"
+                  android:textSize="12sp" />
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/item_channel.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="52dp"
+              android:layout_marginStart="10dp"
+              android:layout_marginTop="3dp"
+              android:layout_marginEnd="10dp"
+              android:layout_marginBottom="3dp"
+              android:background="@drawable/bg_channel_item"
+              android:clickable="true"
+              android:focusable="true"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:paddingStart="12dp"
+              android:paddingEnd="12dp">
+
+              <ImageView
+                  android:id="@+id/ivChLogo"
+                  android:layout_width="34dp"
+                  android:layout_height="34dp"
+                  android:background="#14FFFFFF"
+                  android:contentDescription="logo"
+                  android:padding="2dp"
+                  android:scaleType="fitCenter" />
+
+              <TextView
+                  android:id="@+id/tvChName"
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="12dp"
+                  android:layout_marginEnd="12dp"
+                  android:layout_weight="1"
+                  android:ellipsize="end"
+                  android:maxLines="1"
+                  android:textColor="#F3F4F6"
+                  android:textSize="15sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/tvChArrow"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="▸"
+                  android:textColor="#EF233C"
+                  android:textSize="16sp"
+                  android:visibility="invisible" />
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_main.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:id="@+id/rootContainer"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#000000"
+              android:layoutDirection="ltr">
+
+              <androidx.media3.ui.PlayerView
+                  android:id="@+id/playerView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  app:surface_type="surface_view"
+                  app:use_controller="false"></androidx.media3.ui.PlayerView>
+
+              <LinearLayout
+                  android:id="@+id/loaderBox"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center"
+                  android:gravity="center"
+                  android:orientation="vertical"
+                  android:visibility="gone">
+
+                  <ProgressBar
+                      android:layout_width="42dp"
+                      android:layout_height="42dp"
+                      android:indeterminateTint="#EF233C" />
+
+                  <TextView
+                      android:id="@+id/tvLoader"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp"
+                      android:text="تکایە چاڤەڕێ بە..."
+                      android:textColor="#FFFFFF"
+                      android:textSize="16sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:id="@+id/errorScreen"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:background="#E60A1128"
+                  android:gravity="center"
+                  android:orientation="vertical"
+                  android:visibility="gone">
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="STv+"
+                      android:textColor="#00E5FF"
+                      android:textSize="54sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="12dp"
+                      android:text="زیترین دەم دێ هێتە چارە کرن"
+                      android:textColor="#FFFFFF"
+                      android:textSize="26sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="6dp"
+                      android:text="WE'LL BE BACK CHANNEL SOON"
+                      android:textColor="#94A3B8"
+                      android:textSize="16sp" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:id="@+id/infoBar"
+                  android:layout_width="match_parent"
+                  android:layout_height="76dp"
+                  android:layout_gravity="bottom"
+                  android:background="#EB06080C"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:paddingStart="24dp"
+                  android:paddingEnd="24dp"
+                  android:visibility="gone">
+
+                  <ImageView
+                      android:id="@+id/ivIbLogo"
+                      android:layout_width="50dp"
+                      android:layout_height="50dp"
+                      android:background="#12FFFFFF"
+                      android:contentDescription="channel logo"
+                      android:padding="4dp"
+                      android:scaleType="fitCenter" />
+
+                  <TextView
+                      android:id="@+id/tvIbName"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="14dp"
+                      android:layout_weight="1"
+                      android:ellipsize="end"
+                      android:maxLines="1"
+                      android:text="کەناڵ"
+                      android:textColor="#FFFFFF"
+                      android:textSize="22sp"
+                      android:textStyle="bold" />
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginEnd="20dp"
+                      android:gravity="center"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="Resolution"
+                          android:textColor="#9CA3AF"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tvIbRes"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="---"
+                          android:textColor="#F3F4F6"
+                          android:textSize="14sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginEnd="20dp"
+                      android:gravity="center"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="Codec"
+                          android:textColor="#9CA3AF"
+                          android:textSize="11sp" />
+
+                      <TextView
+                          android:id="@+id/tvIbCodec"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="---"
+                          android:textColor="#F3F4F6"
+                          android:textSize="14sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <Button
+                      android:id="@+id/btnFit"
+                      android:layout_width="wrap_content"
+                      android:layout_height="38dp"
+                      android:background="@drawable/bg_fit_btn"
+                      android:focusable="true"
+                      android:paddingStart="16dp"
+                      android:paddingEnd="16dp"
+                      android:text="FIT"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:id="@+id/menuOverlay"
+                  android:layout_width="wrap_content"
+                  android:layout_height="match_parent"
+                  android:orientation="horizontal"
+                  android:visibility="gone">
+
+                  <LinearLayout
+                      android:id="@+id/colGroups"
+                      android:layout_width="220dp"
+                      android:layout_height="match_parent"
+                      android:background="#EB05070B"
+                      android:orientation="vertical"
+                      android:visibility="gone">
+
+                      <TextView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:padding="14dp"
+                          android:text="هەمی گروپ"
+                          android:textColor="#FFFFFF"
+                          android:textSize="14sp"
+                          android:textStyle="bold" />
+
+                      <androidx.recyclerview.widget.RecyclerView
+                          android:id="@+id/rvGroups"
+                          android:layout_width="match_parent"
+                          android:layout_height="0dp"
+                          android:layout_weight="1"
+                          android:clipToPadding="false"
+                          android:paddingTop="4dp"
+                          android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:id="@+id/colChannels"
+                      android:layout_width="320dp"
+                      android:layout_height="match_parent"
+                      android:background="#D906080C"
+                      android:orientation="vertical">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal"
+                          android:paddingStart="14dp"
+                          android:paddingTop="10dp"
+                          android:paddingEnd="14dp"
+                          android:paddingBottom="10dp">
+
+                          <TextView
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:text="CHANNELS"
+                              android:textColor="#FFFFFF"
+                              android:textSize="15sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnSrcFirebase"
+                              android:layout_width="wrap_content"
+                              android:layout_height="30dp"
+                              android:layout_marginEnd="6dp"
+                              android:background="@drawable/bg_group_item"
+                              android:focusable="true"
+                              android:paddingStart="8dp"
+                              android:paddingEnd="8dp"
+                              android:text="Firebase"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="11sp" />
+
+                          <Button
+                              android:id="@+id/btnSrcJson"
+                              android:layout_width="wrap_content"
+                              android:layout_height="30dp"
+                              android:background="@drawable/bg_group_item"
+                              android:focusable="true"
+                              android:paddingStart="8dp"
+                              android:paddingEnd="8dp"
+                              android:text="JSON"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="11sp" />
+                      </LinearLayout>
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal"
+                          android:paddingStart="12dp"
+                          android:paddingEnd="12dp"
+                          android:paddingBottom="8dp">
+
+                          <Button
+                              android:id="@+id/btnToggleGroups"
+                              android:layout_width="wrap_content"
+                              android:layout_height="32dp"
+                              android:layout_marginEnd="8dp"
+                              android:background="@drawable/bg_group_item"
+                              android:focusable="true"
+                              android:paddingStart="10dp"
+                              android:paddingEnd="10dp"
+                              android:text="هەمی"
+                              android:textAllCaps="false"
+                              android:textColor="#E5E7EB"
+                              android:textSize="11sp" />
+
+                          <EditText
+                              android:id="@+id/etSearch"
+                              android:layout_width="0dp"
+                              android:layout_height="34dp"
+                              android:layout_weight="1"
+                              android:background="#80000000"
+                              android:hint="لێگەڕین..."
+                              android:imeOptions="actionSearch"
+                              android:inputType="text"
+                              android:paddingStart="10dp"
+                              android:paddingEnd="10dp"
+                              android:singleLine="true"
+                              android:textColor="#FFFFFF"
+                              android:textColorHint="#9CA3AF"
+                              android:textSize="12sp" />
+                      </LinearLayout>
+
+                      <androidx.recyclerview.widget.RecyclerView
+                          android:id="@+id/rvChannels"
+                          android:layout_width="match_parent"
+                          android:layout_height="0dp"
+                          android:layout_weight="1"
+                          android:clipToPadding="false"
+                          android:paddingTop="4dp"
+                          android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
+                  </LinearLayout>
+              </LinearLayout>
+          </FrameLayout>
+          EOF
+
       - name: Accept Android SDK licenses
         run: |
           if [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
