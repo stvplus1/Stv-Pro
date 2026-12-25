@@ -161,6 +161,8 @@ jobs:
               public int id;
               public String name;
               public String url;
+              public String originalName;
+              public String originalUrl;
               public String logo;
               public String group;
               public String type;
@@ -230,7 +232,9 @@ jobs:
 
           import android.content.Context;
           import android.content.SharedPreferences;
+          import java.util.ArrayList;
           import java.util.HashSet;
+          import java.util.List;
           import java.util.Set;
 
           public class StorageManager {
@@ -241,6 +245,12 @@ jobs:
               private static final String KEY_FAVS = "fav_channel_ids";
               private static final String KEY_RESIZE_MODE = "resize_mode";
               private static final String KEY_VLC_PREFIX = "vlc_ch_";
+              private static final String KEY_DELETED_PREFIX = "deleted_ids_";
+              private static final String KEY_LOCKED_PREFIX = "locked_ids_";
+              private static final String KEY_ORDER_PREFIX = "custom_order_";
+              private static final String KEY_EDIT_NAME_PREFIX = "edit_name_";
+              private static final String KEY_EDIT_URL_PREFIX = "edit_url_";
+              private static final String KEY_PIN = "lock_pin_code";
 
               private final SharedPreferences prefs;
 
@@ -316,6 +326,123 @@ jobs:
 
               public boolean isFavorite(int channelId) {
                   return prefs.getStringSet(KEY_FAVS, new HashSet<>()).contains(String.valueOf(channelId));
+              }
+
+              public Set<String> getDeletedIds(String source) {
+                  return new HashSet<>(prefs.getStringSet(KEY_DELETED_PREFIX + source, new HashSet<>()));
+              }
+
+              public boolean isDeleted(String source, int channelId) {
+                  return prefs.getStringSet(KEY_DELETED_PREFIX + source, new HashSet<>())
+                          .contains(String.valueOf(channelId));
+              }
+
+              public void markDeleted(String source, int channelId) {
+                  Set<String> set = getDeletedIds(source);
+                  set.add(String.valueOf(channelId));
+                  prefs.edit().putStringSet(KEY_DELETED_PREFIX + source, set).apply();
+              }
+
+              public void restoreAllDeleted(String source) {
+                  prefs.edit().remove(KEY_DELETED_PREFIX + source).apply();
+              }
+
+              public int getDeletedCount(String source) {
+                  return getDeletedIds(source).size();
+              }
+
+              public Set<String> getLockedIds(String source) {
+                  return new HashSet<>(prefs.getStringSet(KEY_LOCKED_PREFIX + source, new HashSet<>()));
+              }
+
+              public boolean isLocked(String source, int channelId) {
+                  return prefs.getStringSet(KEY_LOCKED_PREFIX + source, new HashSet<>())
+                          .contains(String.valueOf(channelId));
+              }
+
+              public void setLocked(String source, int channelId, boolean locked) {
+                  Set<String> set = getLockedIds(source);
+                  String key = String.valueOf(channelId);
+                  if (locked) set.add(key);
+                  else set.remove(key);
+                  prefs.edit().putStringSet(KEY_LOCKED_PREFIX + source, set).apply();
+              }
+
+              public boolean toggleLocked(String source, int channelId) {
+                  boolean next = !isLocked(source, channelId);
+                  setLocked(source, channelId, next);
+                  return next;
+              }
+
+              public String getPinCode() {
+                  return prefs.getString(KEY_PIN, "0000");
+              }
+
+              public void setPinCode(String pin) {
+                  if (pin != null && pin.trim().length() == 4) {
+                      prefs.edit().putString(KEY_PIN, pin.trim()).apply();
+                  }
+              }
+
+              public boolean isDefaultPin() {
+                  return !prefs.contains(KEY_PIN);
+              }
+
+              public String getEditedName(String source, int channelId) {
+                  return prefs.getString(KEY_EDIT_NAME_PREFIX + source + "_" + channelId, null);
+              }
+
+              public String getEditedUrl(String source, int channelId) {
+                  return prefs.getString(KEY_EDIT_URL_PREFIX + source + "_" + channelId, null);
+              }
+
+              public void saveChannelEdit(String source, int channelId, String newName, String newUrl) {
+                  SharedPreferences.Editor ed = prefs.edit();
+                  if (newName != null && !newName.trim().isEmpty()) {
+                      ed.putString(KEY_EDIT_NAME_PREFIX + source + "_" + channelId, newName.trim());
+                  }
+                  if (newUrl != null && !newUrl.trim().isEmpty()) {
+                      ed.putString(KEY_EDIT_URL_PREFIX + source + "_" + channelId, newUrl.trim());
+                  }
+                  ed.apply();
+              }
+
+              public void clearChannelEdit(String source, int channelId) {
+                  prefs.edit()
+                          .remove(KEY_EDIT_NAME_PREFIX + source + "_" + channelId)
+                          .remove(KEY_EDIT_URL_PREFIX + source + "_" + channelId)
+                          .apply();
+              }
+
+              public boolean hasChannelEdit(String source, int channelId) {
+                  return prefs.contains(KEY_EDIT_NAME_PREFIX + source + "_" + channelId)
+                          || prefs.contains(KEY_EDIT_URL_PREFIX + source + "_" + channelId);
+              }
+
+              public List<Integer> getCustomOrder(String source) {
+                  List<Integer> list = new ArrayList<>();
+                  String raw = prefs.getString(KEY_ORDER_PREFIX + source, "");
+                  if (raw == null || raw.trim().isEmpty()) return list;
+                  String[] parts = raw.split(",");
+                  for (String p : parts) {
+                      try {
+                          list.add(Integer.parseInt(p.trim()));
+                      } catch (NumberFormatException ignored) { }
+                  }
+                  return list;
+              }
+
+              public void saveCustomOrder(String source, List<Integer> orderedIds) {
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < orderedIds.size(); i++) {
+                      if (i > 0) sb.append(",");
+                      sb.append(orderedIds.get(i));
+                  }
+                  prefs.edit().putString(KEY_ORDER_PREFIX + source, sb.toString()).apply();
+              }
+
+              public void clearCustomOrder(String source) {
+                  prefs.edit().remove(KEY_ORDER_PREFIX + source).apply();
               }
           }
           EOF
@@ -465,6 +592,8 @@ jobs:
                       ch.name = firstNonEmpty(obj, "name", "Name", "title", "Title", "tvg_name");
                       if (ch.name.isEmpty()) ch.name = "کەناڵ " + (i + 1);
                       ch.url = streamUrl;
+                      ch.originalName = ch.name;
+                      ch.originalUrl = ch.url;
                       ch.logo = firstNonEmpty(obj, "logo", "Logo", "icon", "Icon");
                       String rawGroup = firstNonEmpty(obj, "group", "Group", "category", "Category");
                       if (rawGroup.isEmpty()) rawGroup = "فیلم";
@@ -1954,47 +2083,180 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/ChannelAdapter.java
+
+
+
+
+                    cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/ChannelAdapter.java
           package com.stvplus.player.ui;
 
           import android.view.LayoutInflater;
           import android.view.View;
           import android.view.ViewGroup;
+          import android.widget.ImageButton;
           import android.widget.ImageView;
+          import android.widget.LinearLayout;
           import android.widget.TextView;
           import androidx.annotation.NonNull;
           import androidx.recyclerview.widget.RecyclerView;
           import com.bumptech.glide.Glide;
           import com.bumptech.glide.load.engine.DiskCacheStrategy;
           import com.stvplus.player.R;
+          import com.stvplus.player.data.StorageManager;
           import com.stvplus.player.model.Channel;
           import java.util.ArrayList;
+          import java.util.Collections;
           import java.util.List;
 
           public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.VH> {
+              public static final int ACTION_MOVE = 0;
+              public static final int ACTION_EDIT = 1;
+              public static final int ACTION_DELETE = 2;
+              public static final int ACTION_FAV = 3;
+              public static final int ACTION_LOCK = 4;
+              public static final int ACTION_COUNT = 5;
+
               public interface OnChannelAction {
                   void onPlay(Channel channel, int position);
-                  void onToggleFavorite(Channel channel);
+                  void onAction(Channel channel, int position, int actionIndex);
               }
 
               private final List<Channel> items = new ArrayList<>();
+              private final StorageManager storage;
               private final OnChannelAction listener;
-              private int playingId = -1;
 
-              public ChannelAdapter(OnChannelAction listener) {
+              private String source = "firebase";
+              private int playingId = -1;
+              private int actionChannelId = -1;
+              private int activeActionIndex = 0;
+              private int movingChannelId = -1;
+
+              public ChannelAdapter(StorageManager storage, OnChannelAction listener) {
+                  this.storage = storage;
                   this.listener = listener;
+              }
+
+              public void setSource(String source) {
+                  this.source = source;
               }
 
               public void submitList(List<Channel> list, int playingId) {
                   this.items.clear();
                   this.items.addAll(list);
                   this.playingId = playingId;
+                  if (actionChannelId != -1 && findPositionById(actionChannelId) == -1) {
+                      actionChannelId = -1;
+                      activeActionIndex = 0;
+                  }
+                  if (movingChannelId != -1 && findPositionById(movingChannelId) == -1) {
+                      movingChannelId = -1;
+                  }
                   notifyDataSetChanged();
               }
 
               public void setPlayingId(int playingId) {
+                  int oldPos = findPositionById(this.playingId);
+                  int newPos = findPositionById(playingId);
                   this.playingId = playingId;
-                  notifyDataSetChanged();
+                  if (oldPos != -1) notifyItemChanged(oldPos);
+                  if (newPos != -1 && newPos != oldPos) notifyItemChanged(newPos);
+              }
+
+              public boolean isActionsOpen() {
+                  return actionChannelId != -1;
+              }
+
+              public int getActionChannelId() {
+                  return actionChannelId;
+              }
+
+              public int getActiveActionIndex() {
+                  return activeActionIndex;
+              }
+
+              public int getActionPosition() {
+                  return findPositionById(actionChannelId);
+              }
+
+              public Channel getActionChannel() {
+                  int pos = findPositionById(actionChannelId);
+                  return (pos >= 0 && pos < items.size()) ? items.get(pos) : null;
+              }
+
+              public void openActionsAt(int pos) {
+                  if (pos < 0 || pos >= items.size()) return;
+                  Channel ch = items.get(pos);
+                  int oldPos = findPositionById(actionChannelId);
+                  actionChannelId = ch.id;
+                  activeActionIndex = 0;
+                  if (oldPos != -1 && oldPos != pos) {
+                      notifyItemChanged(oldPos);
+                  }
+                  notifyItemChanged(pos);
+              }
+
+              public void closeActions() {
+                  if (actionChannelId == -1) return;
+                  int oldPos = findPositionById(actionChannelId);
+                  actionChannelId = -1;
+                  activeActionIndex = 0;
+                  if (oldPos != -1) {
+                      notifyItemChanged(oldPos);
+                  }
+              }
+
+              public void moveActionSelection(int delta) {
+                  if (actionChannelId == -1) return;
+                  int next = Math.max(0, Math.min(ACTION_COUNT - 1, activeActionIndex + delta));
+                  if (next == activeActionIndex) return;
+                  activeActionIndex = next;
+                  int pos = findPositionById(actionChannelId);
+                  if (pos != -1) {
+                      notifyItemChanged(pos);
+                  }
+              }
+
+              public void setMovingChannelId(int channelId) {
+                  int oldPos = findPositionById(this.movingChannelId);
+                  int newPos = findPositionById(channelId);
+                  this.movingChannelId = channelId;
+                  if (oldPos != -1) notifyItemChanged(oldPos);
+                  if (newPos != -1 && newPos != oldPos) notifyItemChanged(newPos);
+              }
+
+              public void moveItem(int from, int to) {
+                  if (from < 0 || to < 0 || from >= items.size() || to >= items.size() || from == to) return;
+                  Collections.swap(items, from, to);
+                  notifyItemMoved(from, to);
+              }
+
+              public void removeItemAt(int pos) {
+                  if (pos < 0 || pos >= items.size()) return;
+                  Channel removed = items.remove(pos);
+                  if (removed.id == actionChannelId) {
+                      actionChannelId = -1;
+                      activeActionIndex = 0;
+                  }
+                  if (removed.id == movingChannelId) {
+                      movingChannelId = -1;
+                  }
+                  notifyItemRemoved(pos);
+                  if (pos < items.size()) {
+                      notifyItemRangeChanged(pos, items.size() - pos);
+                  }
+              }
+
+              public int findPositionById(int id) {
+                  if (id == -1) return -1;
+                  for (int i = 0; i < items.size(); i++) {
+                      if (items.get(i).id == id) return i;
+                  }
+                  return -1;
+              }
+
+              public Channel getItemAt(int pos) {
+                  if (pos < 0 || pos >= items.size()) return null;
+                  return items.get(pos);
               }
 
               @NonNull
@@ -2007,10 +2269,22 @@ jobs:
               @Override
               public void onBindViewHolder(@NonNull VH h, int pos) {
                   Channel ch = items.get(pos);
-                  h.tvName.setText(ch.name);
                   boolean isPlaying = ch.id == playingId;
+                  boolean isMoving = ch.id == movingChannelId;
+                  boolean showActions = (ch.id == actionChannelId) && !isMoving;
+                  boolean isFav = storage.isFavorite(ch.id);
+                  boolean isLocked = storage.isLocked(source, ch.id);
+
+                  h.tvNum.setText(String.valueOf(pos + 1));
+                  h.tvName.setText(ch.name);
+
+                  int pL = h.itemView.getPaddingLeft();
+                  int pT = h.itemView.getPaddingTop();
+                  int pR = h.itemView.getPaddingRight();
+                  int pB = h.itemView.getPaddingBottom();
+                  h.itemView.setBackgroundResource(isMoving ? R.drawable.bg_channel_moving : R.drawable.bg_channel_item);
+                  h.itemView.setPadding(pL, pT, pR, pB);
                   h.itemView.setActivated(isPlaying);
-                  h.tvArrow.setVisibility(isPlaying ? View.VISIBLE : View.INVISIBLE);
 
                   if (ch.logo != null && !ch.logo.trim().isEmpty()) {
                       Glide.with(h.itemView.getContext())
@@ -2026,13 +2300,74 @@ jobs:
                       h.ivLogo.setImageResource(android.R.drawable.ic_media_play);
                   }
 
+                  if (isMoving) {
+                      h.layoutActions.setVisibility(View.GONE);
+                      h.layoutBadges.setVisibility(View.GONE);
+                      h.tvArrow.setVisibility(View.VISIBLE);
+                      h.tvArrow.setText("▲▼");
+                      h.tvArrow.setTextColor(0xFF22C55E);
+                  } else if (showActions) {
+                      h.layoutActions.setVisibility(View.VISIBLE);
+                      h.layoutBadges.setVisibility(View.GONE);
+                      h.tvArrow.setVisibility(View.GONE);
+
+                      h.btnActFav.setImageResource(isFav ? R.drawable.ic_heart_filled : R.drawable.ic_heart_outline);
+                      h.btnActLock.setImageResource(isLocked ? R.drawable.ic_lock_closed : R.drawable.ic_lock_open);
+
+                      h.btnActMove.setSelected(activeActionIndex == ACTION_MOVE);
+                      h.btnActEdit.setSelected(activeActionIndex == ACTION_EDIT);
+                      h.btnActDelete.setSelected(activeActionIndex == ACTION_DELETE);
+                      h.btnActFav.setSelected(activeActionIndex == ACTION_FAV);
+                      h.btnActLock.setSelected(activeActionIndex == ACTION_LOCK);
+
+                      h.btnActMove.setOnClickListener(v -> {
+                          int ap = h.getBindingAdapterPosition();
+                          if (ap != RecyclerView.NO_POSITION) listener.onAction(ch, ap, ACTION_MOVE);
+                      });
+                      h.btnActEdit.setOnClickListener(v -> {
+                          int ap = h.getBindingAdapterPosition();
+                          if (ap != RecyclerView.NO_POSITION) listener.onAction(ch, ap, ACTION_EDIT);
+                      });
+                      h.btnActDelete.setOnClickListener(v -> {
+                          int ap = h.getBindingAdapterPosition();
+                          if (ap != RecyclerView.NO_POSITION) listener.onAction(ch, ap, ACTION_DELETE);
+                      });
+                      h.btnActFav.setOnClickListener(v -> {
+                          int ap = h.getBindingAdapterPosition();
+                          if (ap != RecyclerView.NO_POSITION) listener.onAction(ch, ap, ACTION_FAV);
+                      });
+                      h.btnActLock.setOnClickListener(v -> {
+                          int ap = h.getBindingAdapterPosition();
+                          if (ap != RecyclerView.NO_POSITION) listener.onAction(ch, ap, ACTION_LOCK);
+                      });
+                  } else {
+                      h.layoutActions.setVisibility(View.GONE);
+                      h.layoutBadges.setVisibility((isFav || isLocked) ? View.VISIBLE : View.GONE);
+                      h.ivBadgeFav.setVisibility(isFav ? View.VISIBLE : View.GONE);
+                      h.ivBadgeLock.setVisibility(isLocked ? View.VISIBLE : View.GONE);
+                      h.tvArrow.setVisibility(isPlaying ? View.VISIBLE : View.INVISIBLE);
+                      h.tvArrow.setText("▸");
+                      h.tvArrow.setTextColor(0xFFEF233C);
+                  }
+
                   h.itemView.setOnClickListener(v -> {
                       int adapterPos = h.getBindingAdapterPosition();
                       if (adapterPos == RecyclerView.NO_POSITION) return;
+                      if (actionChannelId == ch.id) {
+                          closeActions();
+                          return;
+                      }
+                      if (actionChannelId != -1) {
+                          closeActions();
+                      }
                       listener.onPlay(ch, adapterPos);
                   });
+
                   h.itemView.setOnLongClickListener(v -> {
-                      listener.onToggleFavorite(ch);
+                      int adapterPos = h.getBindingAdapterPosition();
+                      if (adapterPos == RecyclerView.NO_POSITION) return true;
+                      if (movingChannelId != -1) return true;
+                      openActionsAt(adapterPos);
                       return true;
                   });
               }
@@ -2042,14 +2377,27 @@ jobs:
                   return items.size();
               }
 
-              static class VH extends RecyclerView.ViewHolder {
-                  ImageView ivLogo;
-                  TextView tvName, tvArrow;
+              public static class VH extends RecyclerView.ViewHolder {
+                  public TextView tvNum, tvName, tvArrow;
+                  ImageView ivLogo, ivBadgeFav, ivBadgeLock;
+                  LinearLayout layoutBadges, layoutActions;
+                  ImageButton btnActMove, btnActEdit, btnActDelete, btnActFav, btnActLock;
+
                   VH(@NonNull View v) {
                       super(v);
+                      tvNum = v.findViewById(R.id.tvChNum);
                       ivLogo = v.findViewById(R.id.ivChLogo);
                       tvName = v.findViewById(R.id.tvChName);
                       tvArrow = v.findViewById(R.id.tvChArrow);
+                      layoutBadges = v.findViewById(R.id.layoutBadges);
+                      ivBadgeFav = v.findViewById(R.id.ivBadgeFav);
+                      ivBadgeLock = v.findViewById(R.id.ivBadgeLock);
+                      layoutActions = v.findViewById(R.id.layoutActions);
+                      btnActMove = v.findViewById(R.id.btnActMove);
+                      btnActEdit = v.findViewById(R.id.btnActEdit);
+                      btnActDelete = v.findViewById(R.id.btnActDelete);
+                      btnActFav = v.findViewById(R.id.btnActFav);
+                      btnActLock = v.findViewById(R.id.btnActLock);
                   }
               }
           }
@@ -2066,12 +2414,15 @@ jobs:
           import android.os.Handler;
           import android.os.Looper;
           import android.text.Editable;
+          import android.text.InputFilter;
+          import android.text.InputType;
           import android.text.TextWatcher;
           import android.view.KeyEvent;
           import android.view.LayoutInflater;
           import android.view.View;
           import android.view.Window;
           import android.view.WindowManager;
+          import android.view.inputmethod.EditorInfo;
           import android.widget.Button;
           import android.widget.EditText;
           import android.widget.ImageView;
@@ -2088,6 +2439,7 @@ jobs:
           import androidx.media3.ui.PlayerView;
           import androidx.recyclerview.widget.LinearLayoutManager;
           import androidx.recyclerview.widget.RecyclerView;
+          import androidx.recyclerview.widget.SimpleItemAnimator;
           import com.bumptech.glide.Glide;
           import com.stvplus.player.data.ChannelRepository;
           import com.stvplus.player.data.StorageManager;
@@ -2099,6 +2451,8 @@ jobs:
           import com.stvplus.player.ui.GroupAdapter;
           import org.videolan.libvlc.util.VLCVideoLayout;
           import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.HashMap;
           import java.util.LinkedHashMap;
           import java.util.List;
           import java.util.Locale;
@@ -2128,10 +2482,11 @@ jobs:
 
               private PlayerView playerView;
               private VLCVideoLayout vlcVideoLayout;
-              private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups;
+              private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups, moveHintBar;
               private TextView tvIbName, tvIbRes, tvIbCodec;
               private ImageView ivIbLogo;
               private Button btnQuality, btnAudio, btnFit, btnSrcFirebase, btnSrcJson, btnToggleGroups;
+              private Button btnRestoreDeleted, btnChangePin;
               private EditText etSearch;
               private RecyclerView rvGroups, rvChannels;
 
@@ -2154,13 +2509,20 @@ jobs:
               private String pendingUnsupportedAudio = "";
               private Dialog activeOptionDialog = null;
 
+              private int movingChannelId = -1;
+              private List<Channel> moveBackupAll = null;
+
               private final Handler uiHandler = new Handler(Looper.getMainLooper());
               private final Runnable hideInfoBarTask = () -> {
                   if (activeOptionDialog == null) {
                       infoBar.setVisibility(View.GONE);
                   }
               };
-              private final Runnable hideMenuTask = () -> setMenuVisible(false, false);
+              private final Runnable hideMenuTask = () -> {
+                  if (movingChannelId == -1 && activeOptionDialog == null) {
+                      setMenuVisible(false, false);
+                  }
+              };
               private final Runnable updateButtonsDelayedTask = this::updateTrackButtons;
               private final Runnable showLoaderDelayedTask = () -> {
                   if (!isFinishing() && !isDestroyed() && errorScreen.getVisibility() != View.VISIBLE) {
@@ -2301,6 +2663,7 @@ jobs:
                   infoBar = findViewById(R.id.infoBar);
                   menuOverlay = findViewById(R.id.menuOverlay);
                   colGroups = findViewById(R.id.colGroups);
+                  moveHintBar = findViewById(R.id.moveHintBar);
                   tvIbName = findViewById(R.id.tvIbName);
                   tvIbRes = findViewById(R.id.tvIbRes);
                   tvIbCodec = findViewById(R.id.tvIbCodec);
@@ -2311,6 +2674,8 @@ jobs:
                   btnSrcFirebase = findViewById(R.id.btnSrcFirebase);
                   btnSrcJson = findViewById(R.id.btnSrcJson);
                   btnToggleGroups = findViewById(R.id.btnToggleGroups);
+                  btnRestoreDeleted = findViewById(R.id.btnRestoreDeleted);
+                  btnChangePin = findViewById(R.id.btnChangePin);
                   etSearch = findViewById(R.id.etSearch);
                   rvGroups = findViewById(R.id.rvGroups);
                   rvChannels = findViewById(R.id.rvChannels);
@@ -2427,6 +2792,7 @@ jobs:
                       selectedGroup = item.name;
                       storage.setLastGroupName(selectedGroup);
                       btnToggleGroups.setText(selectedGroup);
+                      channelAdapter.closeActions();
                       applyFilter();
                       colGroups.setVisibility(View.GONE);
                       focusChannelAt(0);
@@ -2436,21 +2802,22 @@ jobs:
 
                   rvChannels.setLayoutManager(new LinearLayoutManager(this));
                   rvChannels.setHasFixedSize(true);
-                  channelAdapter = new ChannelAdapter(new ChannelAdapter.OnChannelAction() {
+                  if (rvChannels.getItemAnimator() instanceof SimpleItemAnimator) {
+                      ((SimpleItemAnimator) rvChannels.getItemAnimator()).setSupportsChangeAnimations(false);
+                  }
+                  channelAdapter = new ChannelAdapter(storage, new ChannelAdapter.OnChannelAction() {
                       @Override
                       public void onPlay(Channel channel, int position) {
-                          playChannel(channel, position);
-                          setMenuVisible(false, false);
+                          if (movingChannelId != -1) {
+                              finishMoveMode(true);
+                              return;
+                          }
+                          requestPlayChannel(channel, position, true);
                       }
 
                       @Override
-                      public void onToggleFavorite(Channel channel) {
-                          boolean added = storage.toggleFavorite(channel.id);
-                          Toast.makeText(MainActivity.this,
-                                  added ? "زێدەبوو بۆ دڵخوازان" : "ژ دڵخوازان هاتە لادان",
-                                  Toast.LENGTH_SHORT).show();
-                          rebuildGroups();
-                          if (GRP_FAV.equals(selectedGroup)) applyFilter();
+                      public void onAction(Channel channel, int position, int actionIndex) {
+                          handleChannelAction(channel, position, actionIndex);
                       }
                   });
                   rvChannels.setAdapter(channelAdapter);
@@ -2474,21 +2841,467 @@ jobs:
                   btnSrcJson.setOnClickListener(v -> switchSource("json"));
 
                   btnToggleGroups.setOnClickListener(v -> {
+                      if (movingChannelId != -1) return;
+                      channelAdapter.closeActions();
                       boolean show = colGroups.getVisibility() != View.VISIBLE;
                       colGroups.setVisibility(show ? View.VISIBLE : View.GONE);
                       if (show) rvGroups.requestFocus();
                       resetMenuTimer();
                   });
 
+                  btnRestoreDeleted.setOnClickListener(v -> {
+                      String source = storage.getSelectedSource();
+                      int count = storage.getDeletedCount(source);
+                      if (count == 0) return;
+                      showConfirmDialog(
+                              "ڤەگەڕاندنا کەناڵان",
+                              "دڤێت هەمی کەناڵێن رەشکری (" + count + ") بزڤڕن؟",
+                              "ڤەگەڕاندن",
+                              () -> {
+                                  storage.restoreAllDeleted(source);
+                                  Toast.makeText(MainActivity.this, "هەمی کەناڵ هاتنە ڤەگەڕاندن", Toast.LENGTH_SHORT).show();
+                                  loadSource(source);
+                              }
+                      );
+                  });
+
+                  btnChangePin.setOnClickListener(v -> openChangePinFlow());
+
                   etSearch.addTextChangedListener(new TextWatcher() {
                       @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                       @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
                       @Override
                       public void afterTextChanged(Editable s) {
+                          if (movingChannelId != -1) return;
+                          channelAdapter.closeActions();
                           applyFilter();
                           resetMenuTimer();
                       }
                   });
+              }
+
+              private void handleChannelAction(Channel ch, int pos, int actionIndex) {
+                  if (ch == null) return;
+                  resetMenuTimer();
+                  switch (actionIndex) {
+                      case ChannelAdapter.ACTION_MOVE:
+                          startMoveMode(ch, pos);
+                          break;
+                      case ChannelAdapter.ACTION_EDIT:
+                          channelAdapter.closeActions();
+                          showEditChannelDialog(ch, pos);
+                          break;
+                      case ChannelAdapter.ACTION_DELETE:
+                          showConfirmDialog(
+                                  "رەش کرن",
+                                  "دڵنیای کو دڤێت «" + ch.name + "» ژ لیستێ رەش بکەی؟",
+                                  "رەش بکە",
+                                  () -> deleteChannel(ch, pos)
+                          );
+                          break;
+                      case ChannelAdapter.ACTION_FAV:
+                          boolean added = storage.toggleFavorite(ch.id);
+                          Toast.makeText(this,
+                                  added ? "زێدەبوو بۆ دڵخوازان" : "ژ دڵخوازان هاتە لادان",
+                                  Toast.LENGTH_SHORT).show();
+                          rebuildGroups();
+                          if (GRP_FAV.equals(selectedGroup)) {
+                              channelAdapter.closeActions();
+                              applyFilter();
+                              focusChannelAt(Math.max(0, pos - 1));
+                          } else {
+                              channelAdapter.notifyItemChanged(pos);
+                          }
+                          break;
+                      case ChannelAdapter.ACTION_LOCK:
+                          toggleChannelLockWithPin(ch, pos);
+                          break;
+                  }
+              }
+
+              private void startMoveMode(Channel ch, int pos) {
+                  if (filteredChannels.size() < 2) {
+                      Toast.makeText(this, "پتر ژ ئێک کەناڵێ دڤێت بۆ گوهۆڕینا جهی", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  colGroups.setVisibility(View.GONE);
+                  channelAdapter.closeActions();
+                  moveBackupAll = new ArrayList<>(allChannels);
+                  movingChannelId = ch.id;
+                  channelAdapter.setMovingChannelId(ch.id);
+                  moveHintBar.setVisibility(View.VISIBLE);
+                  uiHandler.removeCallbacks(hideMenuTask);
+                  focusChannelAt(pos);
+              }
+
+              private void moveActiveChannel(int delta) {
+                  int from = -1;
+                  for (int i = 0; i < filteredChannels.size(); i++) {
+                      if (filteredChannels.get(i).id == movingChannelId) {
+                          from = i;
+                          break;
+                      }
+                  }
+                  if (from == -1) return;
+                  int to = from + delta;
+                  if (to < 0 || to >= filteredChannels.size()) return;
+
+                  Channel moving = filteredChannels.get(from);
+                  Channel target = filteredChannels.get(to);
+
+                  int allFrom = allChannels.indexOf(moving);
+                  int allTo = allChannels.indexOf(target);
+                  if (allFrom >= 0 && allTo >= 0) {
+                      Collections.swap(allChannels, allFrom, allTo);
+                  }
+                  Collections.swap(filteredChannels, from, to);
+
+                  if (currentChannel != null) {
+                      currentPlayIndex = filteredChannels.indexOf(currentChannel);
+                  }
+
+                  channelAdapter.moveItem(from, to);
+                  rvChannels.scrollToPosition(to);
+                  final int fFrom = from;
+                  final int fTo = to;
+                  rvChannels.post(() -> {
+                      updateRowNumber(fFrom);
+                      updateRowNumber(fTo);
+                      RecyclerView.ViewHolder vh = rvChannels.findViewHolderForAdapterPosition(fTo);
+                      if (vh != null) vh.itemView.requestFocus();
+                  });
+              }
+
+              private void updateRowNumber(int pos) {
+                  RecyclerView.ViewHolder vh = rvChannels.findViewHolderForAdapterPosition(pos);
+                  if (vh instanceof ChannelAdapter.VH) {
+                      ((ChannelAdapter.VH) vh).tvNum.setText(String.valueOf(pos + 1));
+                  }
+              }
+
+              private void finishMoveMode(boolean save) {
+                  int movedId = movingChannelId;
+                  movingChannelId = -1;
+                  moveHintBar.setVisibility(View.GONE);
+                  channelAdapter.setMovingChannelId(-1);
+
+                  if (save) {
+                      List<Integer> orderedIds = new ArrayList<>();
+                      for (Channel c : allChannels) orderedIds.add(c.id);
+                      storage.saveCustomOrder(storage.getSelectedSource(), orderedIds);
+                      Toast.makeText(this, "ڕێزبەندی هاتە سەیڤکرن", Toast.LENGTH_SHORT).show();
+                  } else if (moveBackupAll != null) {
+                      allChannels.clear();
+                      allChannels.addAll(moveBackupAll);
+                      applyFilter();
+                      Toast.makeText(this, "گوهۆڕینا جهی هاتە بەتاڵکرن", Toast.LENGTH_SHORT).show();
+                  }
+                  moveBackupAll = null;
+
+                  int targetPos = channelAdapter.findPositionById(movedId);
+                  if (targetPos >= 0) focusChannelAt(targetPos);
+                  resetMenuTimer();
+              }
+
+              private void deleteChannel(Channel ch, int pos) {
+                  String source = storage.getSelectedSource();
+                  storage.markDeleted(source, ch.id);
+                  channelAdapter.closeActions();
+
+                  boolean wasPlaying = (currentChannel != null && currentChannel.id == ch.id);
+                  allChannels.remove(ch);
+                  filteredChannels.remove(ch);
+                  channelAdapter.removeItemAt(pos);
+                  rebuildGroups();
+
+                  if (wasPlaying) {
+                      currentChannel = null;
+                      if (!filteredChannels.isEmpty()) {
+                          int nextPos = Math.min(pos, filteredChannels.size() - 1);
+                          requestPlayChannel(filteredChannels.get(nextPos), nextPos, false);
+                      } else {
+                          playerController.stop();
+                          vlcController.stop();
+                      }
+                  } else if (currentChannel != null) {
+                      currentPlayIndex = filteredChannels.indexOf(currentChannel);
+                  }
+
+                  Toast.makeText(this, "کەناڵ هاتە رەش کرن", Toast.LENGTH_SHORT).show();
+                  if (!filteredChannels.isEmpty()) {
+                      focusChannelAt(Math.min(pos, filteredChannels.size() - 1));
+                  }
+                  resetMenuTimer();
+              }
+
+              private void toggleChannelLockWithPin(Channel ch, int pos) {
+                  String source = storage.getSelectedSource();
+                  boolean isLocked = storage.isLocked(source, ch.id);
+                  String title = isLocked ? "ڤەکرنا قفلێ" : "قفلکرنا کەناڵی";
+                  String msg = isLocked
+                          ? "کۆدا قفلێ بنڤیسە بۆ ڤەکرنا «" + ch.name + "»"
+                          : "کۆدا قفلێ بنڤیسە بۆ قفلکرنا «" + ch.name + "»";
+
+                  showPinDialog(title, msg, true, pin -> {
+                      if (pin.equals(storage.getPinCode())) {
+                          boolean nowLocked = storage.toggleLocked(source, ch.id);
+                          Toast.makeText(this,
+                                  nowLocked ? "کەناڵ هاتە قفلکرن" : "قفل هاتە ڤەکرن",
+                                  Toast.LENGTH_SHORT).show();
+                          channelAdapter.notifyItemChanged(pos);
+                          focusChannelAt(pos);
+                          return true;
+                      }
+                      Toast.makeText(this, "کۆد یا خەلەتە!", Toast.LENGTH_SHORT).show();
+                      return false;
+                  });
+              }
+
+              private void openChangePinFlow() {
+                  showPinDialog("گوهۆڕینا کۆدێ", "کۆدا نها بنڤیسە:", true, oldPin -> {
+                      if (!oldPin.equals(storage.getPinCode())) {
+                          Toast.makeText(this, "کۆدا نها یا خەلەتە!", Toast.LENGTH_SHORT).show();
+                          return false;
+                      }
+                      uiHandler.post(() -> showPinDialog("کۆدا نوو", "کۆدەکا نوو یا ٤ ژمارەیی بنڤیسە:", false, newPin -> {
+                          storage.setPinCode(newPin);
+                          Toast.makeText(this, "کۆدا قفلێ هاتە گوهۆڕین بۆ " + newPin, Toast.LENGTH_SHORT).show();
+                          return true;
+                      }));
+                      return true;
+                  });
+              }
+
+              private void requestPlayChannel(Channel ch, int pos, boolean closeMenuAfter) {
+                  if (ch == null) return;
+                  if (storage.isLocked(storage.getSelectedSource(), ch.id)) {
+                      showPinDialog("کەناڵ یا قفلکرییە", "کۆدا قفلێ بنڤیسە بۆ ڤەکرنا «" + ch.name + "»", true, pin -> {
+                          if (pin.equals(storage.getPinCode())) {
+                              playChannel(ch, pos);
+                              if (closeMenuAfter) setMenuVisible(false, false);
+                              return true;
+                          }
+                          Toast.makeText(this, "کۆد یا خەلەتە!", Toast.LENGTH_SHORT).show();
+                          return false;
+                      });
+                      return;
+                  }
+                  playChannel(ch, pos);
+                  if (closeMenuAfter) setMenuVisible(false, false);
+              }
+
+              private interface PinHandler {
+                  boolean onSubmit(String pin);
+              }
+
+              private void showPinDialog(String title, String message, boolean showDefaultHint, PinHandler handler) {
+                  dismissOptionDialog();
+                  uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.removeCallbacks(hideMenuTask);
+
+                  Dialog dialog = new Dialog(this);
+                  dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  View view = LayoutInflater.from(this).inflate(R.layout.dialog_pin, null);
+                  dialog.setContentView(view);
+                  configureModalWindow(dialog, 320);
+
+                  TextView tvTitle = view.findViewById(R.id.tvPinTitle);
+                  TextView tvMsg = view.findViewById(R.id.tvPinMessage);
+                  EditText etPin = view.findViewById(R.id.etPinCode);
+                  Button btnOk = view.findViewById(R.id.btnPinOk);
+                  Button btnCancel = view.findViewById(R.id.btnPinCancel);
+
+                  tvTitle.setText(title);
+                  String fullMsg = (showDefaultHint && storage.isDefaultPin())
+                          ? (message + "\n(کۆدا بنەڕەت: 0000)")
+                          : message;
+                  tvMsg.setText(fullMsg);
+
+                  etPin.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  etPin.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+
+                  Runnable submitAction = () -> {
+                      String entered = etPin.getText() == null ? "" : etPin.getText().toString().trim();
+                      if (entered.length() != 4 || !entered.matches("\\d{4}")) {
+                          Toast.makeText(this, "تکایە ٤ ژماران بنڤیسە", Toast.LENGTH_SHORT).show();
+                          etPin.requestFocus();
+                          return;
+                      }
+                      if (handler.onSubmit(entered)) {
+                          dismissOptionDialog();
+                      } else {
+                          etPin.setText("");
+                          etPin.requestFocus();
+                      }
+                  };
+
+                  etPin.setOnEditorActionListener((v, actionId, event) -> {
+                      if (actionId == EditorInfo.IME_ACTION_DONE
+                              || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                              && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                          submitAction.run();
+                          return true;
+                      }
+                      return false;
+                  });
+
+                  btnOk.setOnClickListener(v -> submitAction.run());
+                  btnCancel.setOnClickListener(v -> dismissOptionDialog());
+
+                  attachDialogDismissCleanup(dialog, null);
+                  presentModalDialog(dialog, etPin);
+              }
+
+              private void showEditChannelDialog(Channel ch, int pos) {
+                  dismissOptionDialog();
+                  uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.removeCallbacks(hideMenuTask);
+
+                  Dialog dialog = new Dialog(this);
+                  dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  View view = LayoutInflater.from(this).inflate(R.layout.dialog_edit_channel, null);
+                  dialog.setContentView(view);
+                  configureModalWindow(dialog, 420);
+
+                  EditText etName = view.findViewById(R.id.etEditName);
+                  EditText etUrl = view.findViewById(R.id.etEditUrl);
+                  Button btnSave = view.findViewById(R.id.btnEditSave);
+                  Button btnReset = view.findViewById(R.id.btnEditReset);
+                  Button btnCancel = view.findViewById(R.id.btnEditCancel);
+
+                  String source = storage.getSelectedSource();
+                  etName.setText(ch.name);
+                  etUrl.setText(ch.url);
+                  btnReset.setVisibility(storage.hasChannelEdit(source, ch.id) ? View.VISIBLE : View.GONE);
+
+                  btnSave.setOnClickListener(v -> {
+                      String newName = etName.getText() == null ? "" : etName.getText().toString().trim();
+                      String newUrl = etUrl.getText() == null ? "" : etUrl.getText().toString().trim();
+                      if (newName.isEmpty() || newUrl.isEmpty()) {
+                          Toast.makeText(this, "ناڤ و لینک نابیت ڤالا بن", Toast.LENGTH_SHORT).show();
+                          return;
+                      }
+                      boolean urlChanged = !newUrl.equals(ch.url);
+                      storage.saveChannelEdit(source, ch.id, newName, newUrl);
+                      ch.name = newName;
+                      ch.url = newUrl;
+                      channelAdapter.notifyItemChanged(pos);
+                      if (currentChannel != null && currentChannel.id == ch.id) {
+                          tvIbName.setText(ch.name);
+                          if (urlChanged) playChannel(ch, pos);
+                      }
+                      Toast.makeText(this, "گوهۆڕین هاتە سەیڤکرن", Toast.LENGTH_SHORT).show();
+                      dismissOptionDialog();
+                      focusChannelAt(pos);
+                  });
+
+                  btnReset.setOnClickListener(v -> {
+                      storage.clearChannelEdit(source, ch.id);
+                      if (ch.originalName != null && !ch.originalName.isEmpty()) ch.name = ch.originalName;
+                      if (ch.originalUrl != null && !ch.originalUrl.isEmpty()) ch.url = ch.originalUrl;
+                      channelAdapter.notifyItemChanged(pos);
+                      if (currentChannel != null && currentChannel.id == ch.id) {
+                          tvIbName.setText(ch.name);
+                          playChannel(ch, pos);
+                      }
+                      Toast.makeText(this, "کەناڵ ڤەگەڕیا سەر ئەسڵێ خۆ", Toast.LENGTH_SHORT).show();
+                      dismissOptionDialog();
+                      focusChannelAt(pos);
+                  });
+
+                  btnCancel.setOnClickListener(v -> {
+                      dismissOptionDialog();
+                      focusChannelAt(pos);
+                  });
+
+                  attachDialogDismissCleanup(dialog, null);
+                  presentModalDialog(dialog, etName);
+              }
+
+              private void showConfirmDialog(String title, String message, String positiveLabel, Runnable onConfirm) {
+                  dismissOptionDialog();
+                  uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.removeCallbacks(hideMenuTask);
+
+                  Dialog dialog = new Dialog(this);
+                  dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  View view = LayoutInflater.from(this).inflate(R.layout.dialog_confirm, null);
+                  dialog.setContentView(view);
+                  configureModalWindow(dialog, 340);
+
+                  TextView tvTitle = view.findViewById(R.id.tvConfirmTitle);
+                  TextView tvMsg = view.findViewById(R.id.tvConfirmMessage);
+                  Button btnYes = view.findViewById(R.id.btnConfirmYes);
+                  Button btnNo = view.findViewById(R.id.btnConfirmNo);
+
+                  tvTitle.setText(title);
+                  tvMsg.setText(message);
+                  btnYes.setText(positiveLabel);
+
+                  btnYes.setOnClickListener(v -> {
+                      dismissOptionDialog();
+                      onConfirm.run();
+                  });
+                  btnNo.setOnClickListener(v -> dismissOptionDialog());
+
+                  attachDialogDismissCleanup(dialog, null);
+                  presentModalDialog(dialog, btnNo);
+              }
+
+              private void configureModalWindow(Dialog dialog, int maxWidthDp) {
+                  Window window = dialog.getWindow();
+                  if (window == null) return;
+                  window.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                  window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                  float density = getResources().getDisplayMetrics().density;
+                  int maxWidth = (int) (maxWidthDp * density);
+                  int screenWidth = getResources().getDisplayMetrics().widthPixels - (int) (48 * density);
+                  window.setLayout(Math.min(maxWidth, screenWidth), WindowManager.LayoutParams.WRAP_CONTENT);
+                  window.setDimAmount(0.65f);
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      WindowManager.LayoutParams dlp = window.getAttributes();
+                      dlp.layoutInDisplayCutoutMode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                              ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                              : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      window.setAttributes(dlp);
+                  }
+              }
+
+              private void attachDialogDismissCleanup(Dialog dialog, View returnFocusView) {
+                  dialog.setCanceledOnTouchOutside(true);
+                  dialog.setOnDismissListener(d -> {
+                      if (activeOptionDialog == dialog) {
+                          activeOptionDialog = null;
+                      }
+                      hideSystemBars();
+                      if (menuOverlay.getVisibility() == View.VISIBLE) {
+                          resetMenuTimer();
+                      } else {
+                          showInfoBarTemp();
+                      }
+                      if (returnFocusView != null && infoBar.getVisibility() == View.VISIBLE) {
+                          returnFocusView.requestFocus();
+                      }
+                  });
+              }
+
+              private void presentModalDialog(Dialog dialog, View initialFocus) {
+                  activeOptionDialog = dialog;
+                  dialog.show();
+                  Window window = dialog.getWindow();
+                  if (window != null) {
+                      WindowCompat.setDecorFitsSystemWindows(window, false);
+                      WindowInsetsControllerCompat dc = WindowCompat.getInsetsController(window, window.getDecorView());
+                      if (dc != null) {
+                          dc.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                          dc.hide(WindowInsetsCompat.Type.systemBars());
+                      }
+                      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                  }
+                  if (initialFocus != null) {
+                      initialFocus.post(initialFocus::requestFocus);
+                  }
               }
 
               private void openQualityPicker() {
@@ -2593,25 +3406,7 @@ jobs:
                   dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
                   View view = LayoutInflater.from(this).inflate(R.layout.dialog_options, null);
                   dialog.setContentView(view);
-
-                  Window window = dialog.getWindow();
-                  if (window != null) {
-                      window.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-                      window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-                      float density = getResources().getDisplayMetrics().density;
-                      int maxWidth = (int) (360 * density);
-                      int screenWidth = getResources().getDisplayMetrics().widthPixels - (int) (48 * density);
-                      window.setLayout(Math.min(maxWidth, screenWidth), WindowManager.LayoutParams.WRAP_CONTENT);
-                      window.setDimAmount(0.6f);
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                          WindowManager.LayoutParams dlp = window.getAttributes();
-                          dlp.layoutInDisplayCutoutMode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-                                  ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                                  : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                          window.setAttributes(dlp);
-                      }
-                  }
+                  configureModalWindow(dialog, 360);
 
                   TextView tvTitle = view.findViewById(R.id.tvDialogTitle);
                   LinearLayout container = view.findViewById(R.id.optionsContainer);
@@ -2641,33 +3436,8 @@ jobs:
                       focusTarget = container.getChildAt(0);
                   }
 
-                  dialog.setCanceledOnTouchOutside(true);
-                  dialog.setOnDismissListener(d -> {
-                      if (activeOptionDialog == dialog) {
-                          activeOptionDialog = null;
-                      }
-                      hideSystemBars();
-                      showInfoBarTemp();
-                      if (returnFocusView != null && infoBar.getVisibility() == View.VISIBLE) {
-                          returnFocusView.requestFocus();
-                      }
-                  });
-
-                  activeOptionDialog = dialog;
-                  dialog.show();
-                  if (window != null) {
-                      WindowCompat.setDecorFitsSystemWindows(window, false);
-                      WindowInsetsControllerCompat dc = WindowCompat.getInsetsController(window, window.getDecorView());
-                      if (dc != null) {
-                          dc.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                          dc.hide(WindowInsetsCompat.Type.systemBars());
-                      }
-                      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-                  }
-                  if (focusTarget != null) {
-                      final View target = focusTarget;
-                      target.post(target::requestFocus);
-                  }
+                  attachDialogDismissCleanup(dialog, returnFocusView);
+                  presentModalDialog(dialog, focusTarget);
               }
 
               private void dismissOptionDialog() {
@@ -2734,6 +3504,8 @@ jobs:
 
               private void switchSource(String source) {
                   if (source.equals(storage.getSelectedSource())) return;
+                  if (movingChannelId != -1) finishMoveMode(false);
+                  channelAdapter.closeActions();
                   storage.setSelectedSource(source);
                   Toast.makeText(this, "ژێدەر هاتە گوهۆڕین بۆ " + source.toUpperCase(), Toast.LENGTH_SHORT).show();
                   selectedGroup = GRP_ALL;
@@ -2743,6 +3515,7 @@ jobs:
               private void loadSource(String source) {
                   btnSrcFirebase.setActivated("firebase".equals(source));
                   btnSrcJson.setActivated("json".equals(source));
+                  channelAdapter.setSource(source);
                   loaderBox.setVisibility(View.VISIBLE);
 
                   repository.fetchChannels(source, new ChannelRepository.LoadCallback() {
@@ -2754,8 +3527,35 @@ jobs:
                                       "ئینتەرنێت یا خاڤە، کەناڵێن سەیڤکری هاتنە ڤەکرن",
                                       Toast.LENGTH_SHORT).show();
                           }
+
+                          List<Channel> processed = new ArrayList<>();
+                          for (Channel ch : channels) {
+                              if (storage.isDeleted(source, ch.id)) continue;
+                              String editedName = storage.getEditedName(source, ch.id);
+                              String editedUrl = storage.getEditedUrl(source, ch.id);
+                              if (editedName != null && !editedName.trim().isEmpty()) ch.name = editedName;
+                              if (editedUrl != null && !editedUrl.trim().isEmpty()) ch.url = editedUrl;
+                              processed.add(ch);
+                          }
+
+                          List<Integer> customOrder = storage.getCustomOrder(source);
+                          if (!customOrder.isEmpty()) {
+                              final Map<Integer, Integer> rank = new HashMap<>();
+                              for (int i = 0; i < customOrder.size(); i++) {
+                                  rank.put(customOrder.get(i), i);
+                              }
+                              Collections.sort(processed, (a, b) -> {
+                                  Integer ra = rank.get(a.id);
+                                  Integer rb = rank.get(b.id);
+                                  if (ra != null && rb != null) return Integer.compare(ra, rb);
+                                  if (ra != null) return -1;
+                                  if (rb != null) return 1;
+                                  return Integer.compare(a.id, b.id);
+                              });
+                          }
+
                           allChannels.clear();
-                          allChannels.addAll(channels);
+                          allChannels.addAll(processed);
                           rebuildGroups();
                           applyFilter();
 
@@ -2768,11 +3568,25 @@ jobs:
                               }
                           }
                           if (!filteredChannels.isEmpty()) {
-                              playChannel(filteredChannels.get(target), target);
+                              Channel initial = filteredChannels.get(target);
+                              if (storage.isLocked(source, initial.id)) {
+                                  hideLoader();
+                                  currentChannel = initial;
+                                  currentPlayIndex = target;
+                                  requestPlayChannel(initial, target, false);
+                              } else {
+                                  playChannel(initial, target);
+                              }
                           } else if (!allChannels.isEmpty()) {
                               selectedGroup = GRP_ALL;
                               applyFilter();
-                              playChannel(filteredChannels.get(0), 0);
+                              Channel initial = filteredChannels.get(0);
+                              if (storage.isLocked(source, initial.id)) {
+                                  hideLoader();
+                                  requestPlayChannel(initial, 0, false);
+                              } else {
+                                  playChannel(initial, 0);
+                              }
                           } else {
                               hideLoader();
                           }
@@ -2788,9 +3602,14 @@ jobs:
               }
 
               private void rebuildGroups() {
+                  String source = storage.getSelectedSource();
+                  int favCount = 0;
                   Map<String, Integer> counts = new LinkedHashMap<>();
+                  for (Channel ch : allChannels) {
+                      if (storage.isFavorite(ch.id)) favCount++;
+                  }
                   counts.put(GRP_ALL, allChannels.size());
-                  counts.put(GRP_FAV, storage.getFavorites().size());
+                  counts.put(GRP_FAV, favCount);
                   for (Channel ch : allChannels) {
                       int c = counts.containsKey(ch.group) ? counts.get(ch.group) : 0;
                       counts.put(ch.group, c + 1);
@@ -2803,6 +3622,14 @@ jobs:
                       list.add(new GroupAdapter.GroupItem(e.getKey(), e.getValue()));
                   }
                   groupAdapter.submitList(list, selectedGroup);
+
+                  int delCount = storage.getDeletedCount(source);
+                  if (delCount > 0) {
+                      btnRestoreDeleted.setVisibility(View.VISIBLE);
+                      btnRestoreDeleted.setText("↺ ڤەگەڕاندنا رەشکری (" + delCount + ")");
+                  } else {
+                      btnRestoreDeleted.setVisibility(View.GONE);
+                  }
               }
 
               private void applyFilter() {
@@ -2819,6 +3646,9 @@ jobs:
                       }
                   }
                   channelAdapter.submitList(filteredChannels, currentChannel != null ? currentChannel.id : -1);
+                  if (currentChannel != null) {
+                      currentPlayIndex = filteredChannels.indexOf(currentChannel);
+                  }
               }
 
               private void playWithVlcDirect(Channel ch, String url, Map<String, String> headers, String ua, boolean stopExo) {
@@ -2997,6 +3827,12 @@ jobs:
               }
 
               private void setMenuVisible(boolean show, boolean showGroups) {
+                  if (!show && movingChannelId != -1) {
+                      finishMoveMode(false);
+                  }
+                  if (!show) {
+                      channelAdapter.closeActions();
+                  }
                   menuOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
                   colGroups.setVisibility(show && showGroups ? View.VISIBLE : View.GONE);
                   if (show) {
@@ -3023,6 +3859,12 @@ jobs:
                   });
               }
 
+              private int getFocusedChannelPosition() {
+                  View focused = rvChannels.getFocusedChild();
+                  if (focused == null) return -1;
+                  return rvChannels.getChildAdapterPosition(focused);
+              }
+
               private boolean isInfoBarFocused() {
                   View focused = getCurrentFocus();
                   if (focused == null) return false;
@@ -3040,8 +3882,11 @@ jobs:
 
               private void resetMenuTimer() {
                   uiHandler.removeCallbacks(hideMenuTask);
-                  if (menuOverlay.getVisibility() == View.VISIBLE && !etSearch.hasFocus()) {
-                      uiHandler.postDelayed(hideMenuTask, 12_000);
+                  if (menuOverlay.getVisibility() == View.VISIBLE
+                          && movingChannelId == -1
+                          && activeOptionDialog == null
+                          && !etSearch.hasFocus()) {
+                      uiHandler.postDelayed(hideMenuTask, 15_000);
                   }
               }
 
@@ -3060,12 +3905,12 @@ jobs:
                               return true;
                           } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
                               if (currentPlayIndex < filteredChannels.size() - 1) {
-                                  playChannel(filteredChannels.get(currentPlayIndex + 1), currentPlayIndex + 1);
+                                  requestPlayChannel(filteredChannels.get(currentPlayIndex + 1), currentPlayIndex + 1, false);
                               }
                               return true;
                           } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
                               if (currentPlayIndex > 0) {
-                                  playChannel(filteredChannels.get(currentPlayIndex - 1), currentPlayIndex - 1);
+                                  requestPlayChannel(filteredChannels.get(currentPlayIndex - 1), currentPlayIndex - 1, false);
                               }
                               return true;
                           } else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -3083,6 +3928,55 @@ jobs:
                           }
                       } else {
                           resetMenuTimer();
+
+                          if (movingChannelId != -1) {
+                              if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                                  moveActiveChannel(-1);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                                  moveActiveChannel(1);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                                  finishMoveMode(true);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_BACK) {
+                                  finishMoveMode(false);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                  return true;
+                              }
+                          }
+
+                          if (channelAdapter.isActionsOpen()) {
+                              if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                  channelAdapter.moveActionSelection(1);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                  if (channelAdapter.getActiveActionIndex() == 0) {
+                                      int p = channelAdapter.getActionPosition();
+                                      channelAdapter.closeActions();
+                                      if (p >= 0) focusChannelAt(p);
+                                  } else {
+                                      channelAdapter.moveActionSelection(-1);
+                                  }
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                                  Channel actCh = channelAdapter.getActionChannel();
+                                  int actPos = channelAdapter.getActionPosition();
+                                  int actIdx = channelAdapter.getActiveActionIndex();
+                                  handleChannelAction(actCh, actPos, actIdx);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_BACK) {
+                                  int p = channelAdapter.getActionPosition();
+                                  channelAdapter.closeActions();
+                                  if (p >= 0) focusChannelAt(p);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                                  channelAdapter.closeActions();
+                                  return super.dispatchKeyEvent(event);
+                              }
+                          }
+
                           if (code == KeyEvent.KEYCODE_BACK) {
                               if (colGroups.getVisibility() == View.VISIBLE) {
                                   colGroups.setVisibility(View.GONE);
@@ -3091,11 +3985,17 @@ jobs:
                                   setMenuVisible(false, false);
                               }
                               return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && rvChannels.hasFocus()) {
+                              int pos = getFocusedChannelPosition();
+                              if (pos >= 0 && pos < filteredChannels.size()) {
+                                  channelAdapter.openActionsAt(pos);
+                                  return true;
+                              }
                           } else if (code == KeyEvent.KEYCODE_DPAD_LEFT && rvChannels.hasFocus()) {
                               colGroups.setVisibility(View.VISIBLE);
                               rvGroups.requestFocus();
                               return true;
-                          } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && rvGroups.hasFocus()) {
+                          } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && colGroups.hasFocus()) {
                               colGroups.setVisibility(View.GONE);
                               focusChannelAt(currentPlayIndex);
                               return true;
@@ -3122,7 +4022,7 @@ jobs:
               @Override
               protected void onStart() {
                   super.onStart();
-                  if (currentChannel != null) {
+                  if (currentChannel != null && !storage.isLocked(storage.getSelectedSource(), currentChannel.id)) {
                       String baseUrl = (currentChannel.hasAudioTracks()
                               && activeCustomAudioIndex >= 0
                               && activeCustomAudioIndex < currentChannel.audioTracks.size())
@@ -3213,14 +4113,14 @@ jobs:
               <item android:state_focused="true">
                   <shape android:shape="rectangle">
                       <solid android:color="#EB141822" />
-                      <stroke android:width="1.5dp" android:color="#EF233C" />
+                      <stroke android:width="1.5dp" android:color="#00B4D8" />
                       <corners android:radius="6dp" />
                   </shape>
               </item>
               <item android:state_activated="true">
                   <shape android:shape="rectangle">
-                      <solid android:color="#18FFFFFF" />
-                      <stroke android:width="1dp" android:color="#2EFFFFFF" />
+                      <solid android:color="#1AFFFFFF" />
+                      <stroke android:width="1dp" android:color="#33FFFFFF" />
                       <corners android:radius="6dp" />
                   </shape>
               </item>
@@ -3231,6 +4131,133 @@ jobs:
                   </shape>
               </item>
           </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_channel_moving.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <solid android:color="#3322C55E" />
+              <stroke android:width="2dp" android:color="#22C55E" />
+              <corners android:radius="6dp" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_action_btn.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_selected="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#22C55E" />
+                      <stroke android:width="1.5dp" android:color="#FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item android:state_pressed="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#16A34A" />
+                      <stroke android:width="1dp" android:color="#FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#2BFFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_move.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M12,2L8,6h3v5H6V8L2,12l4,4v-3h5v5H8l4,4 4,-4h-3v-5h5v3l4,-4 -4,-4v3h-5V6h3L12,2z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_edit.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_delete.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#F87171"
+                  android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_heart_outline.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M16.5,3c-1.74,0 -3.41,0.81 -4.5,2.09C10.91,3.81 9.24,3 7.5,3 4.42,3 2,5.42 2,8.5c0,3.78 3.4,6.86 8.55,11.54L12,21.35l1.45,-1.32C18.6,15.36 22,12.28 22,8.5 22,5.42 19.58,3 16.5,3zM12.1,18.55l-0.1,0.1 -0.1,-0.1C7.14,14.24 4,11.39 4,8.5 4,6.5 5.5,5 7.5,5c1.54,0 3.04,0.99 3.57,2.36h1.87C13.46,5.99 14.96,5 16.5,5c2,0 3.5,1.5 3.5,3.5 0,2.89 -3.14,5.74 -7.9,10.05z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_heart_filled.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#EF4444"
+                  android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_lock_open.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M12,17c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM18,8h-1V6c0,-2.76 -2.24,-5 -5,-5 -2.28,0 -4.27,1.54 -4.84,3.75 -0.14,0.54 0.18,1.08 0.72,1.22 0.53,0.14 1.08,-0.18 1.22,-0.72C9.44,3.93 10.63,3 12,3c1.65,0 3,1.35 3,3v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM18,20H6V10h12v10z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_lock_closed.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FBBF24"
+                  android:pathData="M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM12,17c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2zM15.1,8H8.9V6c0,-1.71 1.39,-3.1 3.1,-3.1 1.71,0 3.1,1.39 3.1,3.1v2z" />
+          </vector>
           EOF
 
           cat << 'EOF' > app/src/main/res/drawable/bg_group_item.xml
@@ -3309,6 +4336,26 @@ jobs:
           </shape>
           EOF
 
+          cat << 'EOF' > app/src/main/res/drawable/bg_input.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#CC000000" />
+                      <stroke android:width="1.5dp" android:color="#22C55E" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#99000000" />
+                      <stroke android:width="1dp" android:color="#44FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
           cat << 'EOF' > app/src/main/res/layout/dialog_options.xml
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -3347,6 +4394,290 @@ jobs:
                       android:layout_height="wrap_content"
                       android:orientation="vertical" />
               </ScrollView>
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/dialog_edit_channel.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="@drawable/bg_dialog"
+              android:layoutDirection="ltr"
+              android:orientation="vertical"
+              android:padding="16dp">
+
+              <TextView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:paddingBottom="10dp"
+                  android:text="تعدیلکرنا کەناڵی"
+                  android:textColor="#FFFFFF"
+                  android:textSize="17sp"
+                  android:textStyle="bold" />
+
+              <View
+                  android:layout_width="match_parent"
+                  android:layout_height="1.5dp"
+                  android:layout_marginBottom="10dp"
+                  android:background="#6622C55E" />
+
+              <TextView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:paddingBottom="4dp"
+                  android:text="ناڤێ کەناڵی"
+                  android:textColor="#CBD5E1"
+                  android:textSize="12sp" />
+
+              <EditText
+                  android:id="@+id/etEditName"
+                  android:layout_width="match_parent"
+                  android:layout_height="40dp"
+                  android:layout_marginBottom="10dp"
+                  android:background="@drawable/bg_input"
+                  android:inputType="text"
+                  android:paddingStart="10dp"
+                  android:paddingEnd="10dp"
+                  android:singleLine="true"
+                  android:textColor="#FFFFFF"
+                  android:textSize="14sp" />
+
+              <TextView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:paddingBottom="4dp"
+                  android:text="لینکا پەخشێ (URL)"
+                  android:textColor="#CBD5E1"
+                  android:textSize="12sp" />
+
+              <EditText
+                  android:id="@+id/etEditUrl"
+                  android:layout_width="match_parent"
+                  android:layout_height="40dp"
+                  android:layout_marginBottom="14dp"
+                  android:background="@drawable/bg_input"
+                  android:inputType="textUri"
+                  android:paddingStart="10dp"
+                  android:paddingEnd="10dp"
+                  android:singleLine="true"
+                  android:textColor="#FFFFFF"
+                  android:textSize="13sp" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="end"
+                  android:orientation="horizontal">
+
+                  <Button
+                      android:id="@+id/btnEditReset"
+                      android:layout_width="wrap_content"
+                      android:layout_height="38dp"
+                      android:layout_marginEnd="8dp"
+                      android:background="@drawable/bg_info_btn"
+                      android:focusable="true"
+                      android:paddingStart="10dp"
+                      android:paddingEnd="10dp"
+                      android:text="ئەسڵی"
+                      android:textAllCaps="false"
+                      android:textColor="#FBBF24"
+                      android:textSize="12sp"
+                      android:textStyle="bold"
+                      android:visibility="gone" />
+
+                  <Button
+                      android:id="@+id/btnEditCancel"
+                      android:layout_width="wrap_content"
+                      android:layout_height="38dp"
+                      android:layout_marginEnd="8dp"
+                      android:background="@drawable/bg_info_btn"
+                      android:focusable="true"
+                      android:paddingStart="14dp"
+                      android:paddingEnd="14dp"
+                      android:text="بەتاڵ"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+
+                  <Button
+                      android:id="@+id/btnEditSave"
+                      android:layout_width="wrap_content"
+                      android:layout_height="38dp"
+                      android:background="@drawable/bg_fit_btn"
+                      android:focusable="true"
+                      android:paddingStart="16dp"
+                      android:paddingEnd="16dp"
+                      android:text="سەیڤکرن"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/dialog_pin.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="@drawable/bg_dialog"
+              android:layoutDirection="ltr"
+              android:orientation="vertical"
+              android:padding="16dp">
+
+              <TextView
+                  android:id="@+id/tvPinTitle"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:paddingBottom="8dp"
+                  android:text="قفل"
+                  android:textColor="#FBBF24"
+                  android:textSize="17sp"
+                  android:textStyle="bold" />
+
+              <View
+                  android:layout_width="match_parent"
+                  android:layout_height="1.5dp"
+                  android:layout_marginBottom="10dp"
+                  android:background="#66FBBF24" />
+
+              <TextView
+                  android:id="@+id/tvPinMessage"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:paddingBottom="12dp"
+                  android:text="کۆدا قفلێ بنڤیسە"
+                  android:textColor="#E2E8F0"
+                  android:textSize="13sp" />
+
+              <EditText
+                  android:id="@+id/etPinCode"
+                  android:layout_width="match_parent"
+                  android:layout_height="44dp"
+                  android:layout_marginBottom="14dp"
+                  android:background="@drawable/bg_input"
+                  android:gravity="center"
+                  android:hint="••••"
+                  android:imeOptions="actionDone"
+                  android:inputType="textPassword"
+                  android:maxLength="4"
+                  android:singleLine="true"
+                  android:textColor="#FFFFFF"
+                  android:textColorHint="#64748B"
+                  android:textSize="20sp"
+                  android:textStyle="bold" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:orientation="horizontal">
+
+                  <Button
+                      android:id="@+id/btnPinCancel"
+                      android:layout_width="0dp"
+                      android:layout_height="38dp"
+                      android:layout_marginEnd="8dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_info_btn"
+                      android:focusable="true"
+                      android:text="بەتاڵ"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+
+                  <Button
+                      android:id="@+id/btnPinOk"
+                      android:layout_width="0dp"
+                      android:layout_height="38dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_fit_btn"
+                      android:focusable="true"
+                      android:text="باشە"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/dialog_confirm.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="@drawable/bg_dialog"
+              android:layoutDirection="ltr"
+              android:orientation="vertical"
+              android:padding="16dp">
+
+              <TextView
+                  android:id="@+id/tvConfirmTitle"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:paddingBottom="8dp"
+                  android:text="دڵنیابوون"
+                  android:textColor="#FFFFFF"
+                  android:textSize="17sp"
+                  android:textStyle="bold" />
+
+              <View
+                  android:layout_width="match_parent"
+                  android:layout_height="1.5dp"
+                  android:layout_marginBottom="12dp"
+                  android:background="#66EF233C" />
+
+              <TextView
+                  android:id="@+id/tvConfirmMessage"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:paddingBottom="16dp"
+                  android:textColor="#E2E8F0"
+                  android:textSize="14sp" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:orientation="horizontal">
+
+                  <Button
+                      android:id="@+id/btnConfirmNo"
+                      android:layout_width="0dp"
+                      android:layout_height="38dp"
+                      android:layout_marginEnd="8dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_info_btn"
+                      android:focusable="true"
+                      android:text="بەتاڵ"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+
+                  <Button
+                      android:id="@+id/btnConfirmYes"
+                      android:layout_width="0dp"
+                      android:layout_height="38dp"
+                      android:layout_weight="1"
+                      android:background="@drawable/bg_fit_btn"
+                      android:focusable="true"
+                      android:text="بەلێ"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="13sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
           </LinearLayout>
           EOF
 
@@ -3434,22 +4765,34 @@ jobs:
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               android:layout_width="match_parent"
               android:layout_height="52dp"
-              android:layout_marginStart="10dp"
+              android:layout_marginStart="8dp"
               android:layout_marginTop="3dp"
-              android:layout_marginEnd="10dp"
+              android:layout_marginEnd="8dp"
               android:layout_marginBottom="3dp"
               android:background="@drawable/bg_channel_item"
               android:clickable="true"
+              android:descendantFocusability="blocksDescendants"
               android:focusable="true"
               android:gravity="center_vertical"
               android:orientation="horizontal"
-              android:paddingStart="12dp"
-              android:paddingEnd="12dp">
+              android:paddingStart="8dp"
+              android:paddingEnd="8dp">
+
+              <TextView
+                  android:id="@+id/tvChNum"
+                  android:layout_width="24dp"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:text="1"
+                  android:textColor="#94A3B8"
+                  android:textSize="11sp"
+                  android:textStyle="bold" />
 
               <ImageView
                   android:id="@+id/ivChLogo"
-                  android:layout_width="34dp"
-                  android:layout_height="34dp"
+                  android:layout_width="30dp"
+                  android:layout_height="30dp"
+                  android:layout_marginStart="2dp"
                   android:background="#14FFFFFF"
                   android:contentDescription="logo"
                   android:padding="2dp"
@@ -3459,22 +4802,124 @@ jobs:
                   android:id="@+id/tvChName"
                   android:layout_width="0dp"
                   android:layout_height="wrap_content"
-                  android:layout_marginStart="12dp"
-                  android:layout_marginEnd="12dp"
+                  android:layout_marginStart="8dp"
+                  android:layout_marginEnd="6dp"
                   android:layout_weight="1"
                   android:ellipsize="end"
                   android:maxLines="1"
                   android:textColor="#F3F4F6"
-                  android:textSize="15sp"
+                  android:textSize="14sp"
                   android:textStyle="bold" />
+
+              <LinearLayout
+                  android:id="@+id/layoutBadges"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginEnd="4dp"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:visibility="gone">
+
+                  <ImageView
+                      android:id="@+id/ivBadgeFav"
+                      android:layout_width="14dp"
+                      android:layout_height="14dp"
+                      android:layout_marginEnd="3dp"
+                      android:contentDescription="favorite"
+                      android:src="@drawable/ic_heart_filled"
+                      android:visibility="gone" />
+
+                  <ImageView
+                      android:id="@+id/ivBadgeLock"
+                      android:layout_width="14dp"
+                      android:layout_height="14dp"
+                      android:contentDescription="locked"
+                      android:src="@drawable/ic_lock_closed"
+                      android:visibility="gone" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:id="@+id/layoutActions"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:visibility="gone">
+
+                  <ImageButton
+                      android:id="@+id/btnActMove"
+                      android:layout_width="28dp"
+                      android:layout_height="28dp"
+                      android:layout_marginStart="3dp"
+                      android:background="@drawable/bg_action_btn"
+                      android:clickable="true"
+                      android:contentDescription="move"
+                      android:focusable="false"
+                      android:padding="5dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/ic_move" />
+
+                  <ImageButton
+                      android:id="@+id/btnActEdit"
+                      android:layout_width="28dp"
+                      android:layout_height="28dp"
+                      android:layout_marginStart="3dp"
+                      android:background="@drawable/bg_action_btn"
+                      android:clickable="true"
+                      android:contentDescription="edit"
+                      android:focusable="false"
+                      android:padding="5dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/ic_edit" />
+
+                  <ImageButton
+                      android:id="@+id/btnActDelete"
+                      android:layout_width="28dp"
+                      android:layout_height="28dp"
+                      android:layout_marginStart="3dp"
+                      android:background="@drawable/bg_action_btn"
+                      android:clickable="true"
+                      android:contentDescription="delete"
+                      android:focusable="false"
+                      android:padding="5dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/ic_delete" />
+
+                  <ImageButton
+                      android:id="@+id/btnActFav"
+                      android:layout_width="28dp"
+                      android:layout_height="28dp"
+                      android:layout_marginStart="3dp"
+                      android:background="@drawable/bg_action_btn"
+                      android:clickable="true"
+                      android:contentDescription="favorite"
+                      android:focusable="false"
+                      android:padding="5dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/ic_heart_outline" />
+
+                  <ImageButton
+                      android:id="@+id/btnActLock"
+                      android:layout_width="28dp"
+                      android:layout_height="28dp"
+                      android:layout_marginStart="3dp"
+                      android:background="@drawable/bg_action_btn"
+                      android:clickable="true"
+                      android:contentDescription="lock"
+                      android:focusable="false"
+                      android:padding="5dp"
+                      android:scaleType="fitCenter"
+                      android:src="@drawable/ic_lock_open" />
+              </LinearLayout>
 
               <TextView
                   android:id="@+id/tvChArrow"
                   android:layout_width="wrap_content"
                   android:layout_height="wrap_content"
+                  android:layout_marginStart="2dp"
                   android:text="▸"
                   android:textColor="#EF233C"
-                  android:textSize="16sp"
+                  android:textSize="14sp"
                   android:visibility="invisible" />
           </LinearLayout>
           EOF
@@ -3725,11 +5170,44 @@ jobs:
                           android:clipToPadding="false"
                           android:paddingTop="4dp"
                           android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical"
+                          android:padding="10dp">
+
+                          <Button
+                              android:id="@+id/btnRestoreDeleted"
+                              android:layout_width="match_parent"
+                              android:layout_height="34dp"
+                              android:layout_marginBottom="6dp"
+                              android:background="@drawable/bg_group_item"
+                              android:focusable="true"
+                              android:text="↺ ڤەگەڕاندنا رەشکری"
+                              android:textAllCaps="false"
+                              android:textColor="#38BDF8"
+                              android:textSize="11sp"
+                              android:textStyle="bold"
+                              android:visibility="gone" />
+
+                          <Button
+                              android:id="@+id/btnChangePin"
+                              android:layout_width="match_parent"
+                              android:layout_height="34dp"
+                              android:background="@drawable/bg_group_item"
+                              android:focusable="true"
+                              android:text="🔒 گوهۆڕینا کۆدا قفلێ"
+                              android:textAllCaps="false"
+                              android:textColor="#FBBF24"
+                              android:textSize="11sp"
+                              android:textStyle="bold" />
+                      </LinearLayout>
                   </LinearLayout>
 
                   <LinearLayout
                       android:id="@+id/colChannels"
-                      android:layout_width="320dp"
+                      android:layout_width="350dp"
                       android:layout_height="match_parent"
                       android:background="#D906080C"
                       android:orientation="vertical">
@@ -3742,7 +5220,7 @@ jobs:
                           android:paddingStart="14dp"
                           android:paddingTop="10dp"
                           android:paddingEnd="14dp"
-                          android:paddingBottom="10dp">
+                          android:paddingBottom="8dp">
 
                           <TextView
                               android:layout_width="0dp"
@@ -3821,6 +5299,19 @@ jobs:
                               android:textSize="12sp" />
                       </LinearLayout>
 
+                      <TextView
+                          android:id="@+id/moveHintBar"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:background="#2622C55E"
+                          android:gravity="center"
+                          android:padding="6dp"
+                          android:text="▲▼ جهی بگوهۆڕە • OK: سەیڤ • BACK: بەتاڵ"
+                          android:textColor="#86EFAC"
+                          android:textSize="11sp"
+                          android:textStyle="bold"
+                          android:visibility="gone" />
+
                       <androidx.recyclerview.widget.RecyclerView
                           android:id="@+id/rvChannels"
                           android:layout_width="match_parent"
@@ -3848,3 +5339,4 @@ jobs:
         with:
           name: STvPlus-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
