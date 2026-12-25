@@ -934,6 +934,7 @@ jobs:
           import android.util.Base64;
           import androidx.annotation.NonNull;
           import androidx.annotation.OptIn;
+          import androidx.media3.common.AudioAttributes;
           import androidx.media3.common.C;
           import androidx.media3.common.Format;
           import androidx.media3.common.MediaItem;
@@ -945,6 +946,7 @@ jobs:
           import androidx.media3.common.util.UnstableApi;
           import androidx.media3.datasource.DefaultHttpDataSource;
           import androidx.media3.exoplayer.DefaultLoadControl;
+          import androidx.media3.exoplayer.DefaultRenderersFactory;
           import androidx.media3.exoplayer.ExoPlayer;
           import androidx.media3.exoplayer.dash.DashMediaSource;
           import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
@@ -996,9 +998,27 @@ jobs:
                           .setPrioritizeTimeOverSizeThresholds(true)
                           .build();
 
-                  player = new ExoPlayer.Builder(context)
-                          .setLoadControl(loadControl)
+                  DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(context)
+                          .setEnableDecoderFallback(true)
+                          .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+
+                  AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                          .setUsage(C.USAGE_MEDIA)
+                          .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                           .build();
+
+                  player = new ExoPlayer.Builder(context, renderersFactory)
+                          .setLoadControl(loadControl)
+                          .setAudioAttributes(audioAttributes, true)
+                          .build();
+
+                  player.setVolume(1.0f);
+                  player.setTrackSelectionParameters(
+                          player.getTrackSelectionParameters()
+                                  .buildUpon()
+                                  .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                  .build()
+                  );
 
                   player.addListener(new Player.Listener() {
                       @Override
@@ -1019,23 +1039,43 @@ jobs:
 
                       @Override
                       public void onTracksChanged(@NonNull Tracks tracks) {
+                          if (tracks.getGroups().isEmpty()) return;
+
                           String videoCodec = "";
-                          String audioCodec = "";
+                          String selectedAudio = "";
+                          String unsupportedAudio = "";
+                          String unselectedAudio = "";
+
                           for (Tracks.Group group : tracks.getGroups()) {
-                              if (!group.isSelected()) continue;
                               for (int i = 0; i < group.length; i++) {
-                                  if (!group.isTrackSelected(i)) continue;
                                   Format f = group.getTrackFormat(i);
-                                  if (group.getType() == C.TRACK_TYPE_VIDEO && videoCodec.isEmpty()) {
-                                      videoCodec = shortCodec(f.sampleMimeType);
-                                  } else if (group.getType() == C.TRACK_TYPE_AUDIO && audioCodec.isEmpty()) {
-                                      audioCodec = shortCodec(f.sampleMimeType);
+                                  if (group.getType() == C.TRACK_TYPE_VIDEO && group.isTrackSelected(i) && videoCodec.isEmpty()) {
+                                      videoCodec = shortCodec(f);
+                                  } else if (group.getType() == C.TRACK_TYPE_AUDIO) {
+                                      if (group.isTrackSelected(i) && selectedAudio.isEmpty()) {
+                                          selectedAudio = shortCodec(f);
+                                      } else if (!group.isTrackSupported(i) && unsupportedAudio.isEmpty()) {
+                                          unsupportedAudio = shortCodec(f);
+                                      } else if (unselectedAudio.isEmpty()) {
+                                          unselectedAudio = shortCodec(f);
+                                      }
                                   }
                               }
                           }
-                          String summary = videoCodec.isEmpty() ? audioCodec
-                                  : (audioCodec.isEmpty() ? videoCodec : videoCodec + "/" + audioCodec);
-                          if (!summary.isEmpty()) callback.onCodecInfo(summary);
+
+                          String finalAudio;
+                          if (!selectedAudio.isEmpty()) {
+                              finalAudio = selectedAudio;
+                          } else if (!unsupportedAudio.isEmpty()) {
+                              finalAudio = unsupportedAudio + " (!)";
+                          } else if (!unselectedAudio.isEmpty()) {
+                              finalAudio = unselectedAudio + " (?)";
+                          } else {
+                              finalAudio = "no-audio";
+                          }
+
+                          String summary = videoCodec.isEmpty() ? finalAudio : videoCodec + "/" + finalAudio;
+                          callback.onCodecInfo(summary);
                       }
 
                       @Override
@@ -1172,14 +1212,26 @@ jobs:
                   return input.trim().replace("=", "");
               }
 
-              private String shortCodec(String mime) {
-                  if (mime == null) return "";
-                  if (mime.contains("avc")) return "h264";
-                  if (mime.contains("hevc")) return "hevc";
-                  if (mime.contains("mp4a")) return "aac";
-                  if (mime.contains("ac3")) return "ac3";
-                  if (mime.contains("eac3")) return "eac3";
-                  return mime.substring(mime.indexOf('/') + 1);
+              private String shortCodec(Format f) {
+                  if (f == null) return "unknown";
+                  String mime = f.sampleMimeType;
+                  String m = (mime != null && !mime.isEmpty()) ? mime.toLowerCase(Locale.ROOT)
+                          : (f.codecs != null ? f.codecs.toLowerCase(Locale.ROOT) : "");
+                  if (m.isEmpty()) return "unknown";
+                  if (m.contains("avc")) return "h264";
+                  if (m.contains("hevc") || m.contains("hvc1") || m.contains("hev1")) return "hevc";
+                  if (m.contains("mp4a")) return "aac";
+                  if (m.contains("eac3") || m.contains("ec-3")) return "eac3";
+                  if (m.contains("ac3") || m.contains("ac-3")) return "ac3";
+                  if (m.contains("mpeg-l2") || m.contains("mp2")) return "mp2";
+                  if (m.contains("mpeg-l1") || m.contains("mp1")) return "mp1";
+                  if (m.contains("audio/mpeg") || m.contains("mp3")) return "mp3";
+                  if (m.contains("vnd.dts") || m.contains("dts")) return "dts";
+                  if (m.contains("opus")) return "opus";
+                  if (m.contains("vorbis")) return "vorbis";
+                  if (m.contains("flac")) return "flac";
+                  int slash = m.indexOf('/');
+                  return slash >= 0 ? m.substring(slash + 1) : m;
               }
 
               public String cycleResizeMode() {
