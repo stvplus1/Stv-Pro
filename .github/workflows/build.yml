@@ -7826,6 +7826,17 @@ jobs:
 
 
 
+      - name: Restore vod.sh
+        run: |
+          if [ ! -f vod.sh ]; then
+            git checkout HEAD -- vod.sh || { ls -la; git ls-files || true; exit 1; }
+          fi
+
+
+
+          
+
+
       - name: Run VOD setup script
         run: |
           python3 - << 'PY'
