@@ -34,6 +34,9 @@ jobs:
           mkdir -p app/src/main/java/com/stvplus/player/ui
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/values-v28
+          mkdir -p app/src/main/res/values-v30
 
           cat << 'EOF' > settings.gradle
           pluginManagement {
@@ -119,7 +122,7 @@ jobs:
                   android:allowBackup="true"
                   android:label="STv+ Pro Plus"
                   android:supportsRtl="true"
-                  android:theme="@style/Theme.AppCompat.NoActionBar"
+                  android:theme="@style/Theme.STvPlus"
                   android:usesCleartextTraffic="true">
 
                   <activity
@@ -229,6 +232,7 @@ jobs:
               private static final String KEY_LAST_CH = "last_channel_id";
               private static final String KEY_LAST_GRP = "last_group_name";
               private static final String KEY_FAVS = "fav_channel_ids";
+              private static final String KEY_RESIZE_MODE = "resize_mode";
 
               private final SharedPreferences prefs;
 
@@ -258,6 +262,14 @@ jobs:
 
               public void setLastGroupName(String group) {
                   prefs.edit().putString(KEY_LAST_GRP, group).apply();
+              }
+
+              public int getResizeMode() {
+                  return prefs.getInt(KEY_RESIZE_MODE, 1);
+              }
+
+              public void setResizeMode(int mode) {
+                  prefs.edit().putInt(KEY_RESIZE_MODE, mode).apply();
               }
 
               public Set<String> getFavorites() {
@@ -1098,7 +1110,7 @@ jobs:
               private final PlayerView playerView;
               private final Callback callback;
               private ExoPlayer player;
-              private int resizeModeIndex = 0;
+              private int resizeModeIndex = 1;
 
               private TrackGroup manualVideoGroup = null;
               private int manualVideoTrackIndex = -1;
@@ -1541,6 +1553,13 @@ jobs:
                   return getResizeLabel();
               }
 
+              public void setResizeModeIndex(int index) {
+                  resizeModeIndex = Math.max(0, Math.min(2, index));
+                  if (playerView != null) {
+                      applyResizeMode();
+                  }
+              }
+
               public int getResizeModeIndex() {
                   return resizeModeIndex;
               }
@@ -1961,6 +1980,7 @@ jobs:
           import android.app.Dialog;
           import android.graphics.Color;
           import android.graphics.drawable.ColorDrawable;
+          import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
@@ -1978,6 +1998,11 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
           import androidx.appcompat.app.AppCompatActivity;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
           import androidx.media3.common.PlaybackException;
           import androidx.media3.ui.PlayerView;
           import androidx.recyclerview.widget.LinearLayoutManager;
@@ -2084,19 +2109,84 @@ jobs:
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  enableEdgeToEdgeWindow();
                   setContentView(R.layout.activity_main);
+                  hideSystemBars();
 
                   storage = new StorageManager(this);
                   repository = new ChannelRepository(this);
                   selectedGroup = storage.getLastGroupName();
 
                   bindViews();
+                  applyCutoutPadding();
                   streamSniffer = new StreamSniffer(this, findViewById(R.id.rootContainer));
                   setupPlayer();
                   setupAdapters();
                   setupListeners();
                   loadSource(storage.getSelectedSource());
+              }
+
+              private void enableEdgeToEdgeWindow() {
+                  Window window = getWindow();
+                  if (window == null) return;
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  WindowCompat.setDecorFitsSystemWindows(window, false);
+                  window.setStatusBarColor(Color.TRANSPARENT);
+                  window.setNavigationBarColor(Color.TRANSPARENT);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                      WindowManager.LayoutParams lp = window.getAttributes();
+                      lp.layoutInDisplayCutoutMode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                              ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                              : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                      window.setAttributes(lp);
+                  }
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                      window.setStatusBarContrastEnforced(false);
+                      window.setNavigationBarContrastEnforced(false);
+                  }
+              }
+
+              private void hideSystemBars() {
+                  Window window = getWindow();
+                  if (window == null) return;
+                  WindowInsetsControllerCompat controller =
+                          WindowCompat.getInsetsController(window, window.getDecorView());
+                  if (controller != null) {
+                      controller.setSystemBarsBehavior(
+                              WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                      );
+                      controller.hide(WindowInsetsCompat.Type.systemBars());
+                  }
+              }
+
+              private void applyCutoutPadding() {
+                  final int infoBaseLeft = dpToPx(14);
+                  final int infoBaseRight = dpToPx(14);
+                  ViewCompat.setOnApplyWindowInsetsListener(infoBar, (v, insets) -> {
+                      Insets cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+                      v.setPadding(
+                              infoBaseLeft + cutout.left,
+                              v.getPaddingTop(),
+                              infoBaseRight + cutout.right,
+                              v.getPaddingBottom()
+                      );
+                      return insets;
+                  });
+
+                  ViewCompat.setOnApplyWindowInsetsListener(menuOverlay, (v, insets) -> {
+                      Insets cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+                      v.setPadding(cutout.left, 0, 0, 0);
+                      return insets;
+                  });
+
+                  ViewCompat.requestApplyInsets(infoBar);
+                  ViewCompat.requestApplyInsets(menuOverlay);
+              }
+
+              private int dpToPx(int dp) {
+                  return Math.round(dp * getResources().getDisplayMetrics().density);
               }
 
               private void bindViews() {
@@ -2198,6 +2288,9 @@ jobs:
                       }
                   });
 
+                  playerController.setResizeModeIndex(storage.getResizeMode());
+                  btnFit.setText(playerController.getResizeLabel());
+
                   vlcController = new VlcPlayerController(this, vlcVideoLayout, new VlcPlayerController.Callback() {
                       @Override
                       public void onBuffering() {
@@ -2268,6 +2361,7 @@ jobs:
 
                   btnFit.setOnClickListener(v -> {
                       String label = playerController.cycleResizeMode();
+                      storage.setResizeMode(playerController.getResizeModeIndex());
                       if (vlcActive) {
                           vlcController.applyResizeMode(playerController.getResizeModeIndex());
                       }
@@ -2401,12 +2495,21 @@ jobs:
 
                   Window window = dialog.getWindow();
                   if (window != null) {
+                      window.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
                       window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
                       float density = getResources().getDisplayMetrics().density;
                       int maxWidth = (int) (360 * density);
                       int screenWidth = getResources().getDisplayMetrics().widthPixels - (int) (48 * density);
                       window.setLayout(Math.min(maxWidth, screenWidth), WindowManager.LayoutParams.WRAP_CONTENT);
                       window.setDimAmount(0.6f);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                          WindowManager.LayoutParams dlp = window.getAttributes();
+                          dlp.layoutInDisplayCutoutMode = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                                  ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                                  : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                          window.setAttributes(dlp);
+                      }
                   }
 
                   TextView tvTitle = view.findViewById(R.id.tvDialogTitle);
@@ -2442,6 +2545,7 @@ jobs:
                       if (activeOptionDialog == dialog) {
                           activeOptionDialog = null;
                       }
+                      hideSystemBars();
                       showInfoBarTemp();
                       if (returnFocusView != null && infoBar.getVisibility() == View.VISIBLE) {
                           returnFocusView.requestFocus();
@@ -2450,6 +2554,15 @@ jobs:
 
                   activeOptionDialog = dialog;
                   dialog.show();
+                  if (window != null) {
+                      WindowCompat.setDecorFitsSystemWindows(window, false);
+                      WindowInsetsControllerCompat dc = WindowCompat.getInsetsController(window, window.getDecorView());
+                      if (dc != null) {
+                          dc.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                          dc.hide(WindowInsetsCompat.Type.systemBars());
+                      }
+                      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                  }
                   if (focusTarget != null) {
                       final View target = focusTarget;
                       target.post(target::requestFocus);
@@ -2765,6 +2878,7 @@ jobs:
                       resetMenuTimer();
                   } else {
                       uiHandler.removeCallbacks(hideMenuTask);
+                      hideSystemBars();
                       showInfoBarTemp();
                   }
               }
@@ -2863,6 +2977,20 @@ jobs:
               }
 
               @Override
+              protected void onResume() {
+                  super.onResume();
+                  hideSystemBars();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      hideSystemBars();
+                  }
+              }
+
+              @Override
               protected void onStart() {
                   super.onStart();
                   if (currentChannel != null) {
@@ -2909,8 +3037,42 @@ jobs:
           }
           EOF
 
-      - name: Create XML drawable and layout files
+      - name: Create XML drawable, layout and theme files
         run: |
+          cat << 'EOF' > app/src/main/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Base.Theme.STvPlus" parent="Theme.AppCompat.NoActionBar">
+                  <item name="android:windowFullscreen">true</item>
+                  <item name="android:windowContentOverlay">@null</item>
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+              </style>
+
+              <style name="Theme.STvPlus" parent="Base.Theme.STvPlus" />
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values-v28/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.STvPlus" parent="Base.Theme.STvPlus">
+                  <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+              </style>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values-v30/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.STvPlus" parent="Base.Theme.STvPlus">
+                  <item name="android:windowLayoutInDisplayCutoutMode">always</item>
+              </style>
+          </resources>
+          EOF
+
           cat << 'EOF' > app/src/main/res/drawable/bg_channel_item.xml
           <?xml version="1.0" encoding="utf-8"?>
           <selector xmlns:android="http://schemas.android.com/apk/res/android">
@@ -3402,7 +3564,7 @@ jobs:
                       android:paddingStart="12dp"
                       android:paddingEnd="12dp"
                       android:singleLine="true"
-                      android:text="FIT"
+                      android:text="FILL"
                       android:textAllCaps="false"
                       android:textColor="#FFFFFF"
                       android:textSize="12sp"
