@@ -7872,27 +7872,26 @@ jobs:
 
           
 
-      - name: Accept Android SDK licenses
-        run: |
-          if [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          fi
-
-
-
 
       - name: Fix and validate XML files
         run: |
           python3 - << 'PY'
           import glob, re, sys, xml.etree.ElementTree as ET
-          for path in sorted(glob.glob("app/src/main/res/**/*.xml", recursive=True)):
+          paths = ["app/src/main/AndroidManifest.xml"] + sorted(glob.glob("app/src/main/res/**/*.xml", recursive=True))
+          for path in paths:
               txt = open(path, "r", encoding="utf-8").read()
               orig = txt
-              txt = re.sub(r"/>\s*</(?:androidx|org|com)>", "/>", txt, flags=re.I)
+              txt = re.sub(r"/>\s*</(?:androidx|org|com|uses|meta)>", "/>", txt, flags=re.I)
               def fix_close(m):
                   t, a, c = m.groups()
                   tl, cl = t.lower(), c.lower()
-                  if cl == tl or tl.startswith(cl + ".") or ("." in tl and cl == tl.split(".")[-1]):
+                  if (
+                      cl == tl
+                      or tl.startswith(cl + ".")
+                      or tl.startswith(cl + "-")
+                      or ("." in tl and cl == tl.split(".")[-1])
+                      or ("-" in tl and cl == tl.split("-")[-1])
+                  ):
                       return f"<{t}{a.rstrip()} />"
                   return m.group(0)
               txt = re.sub(
@@ -7901,7 +7900,16 @@ jobs:
                   txt,
                   flags=re.S,
               )
-              for tag in ("androidx.media3.ui.PlayerView", "org.videolan.libvlc.util.VLCVideoLayout"):
+              for tag in (
+                  "androidx.media3.ui.PlayerView",
+                  "org.videolan.libvlc.util.VLCVideoLayout",
+                  "uses-permission",
+                  "uses-feature",
+                  "uses-sdk",
+                  "meta-data",
+                  "action",
+                  "category",
+              ):
                   txt = re.sub(
                       rf"<({re.escape(tag)})([^>]*?)(?<!/)>(?!\s*</{re.escape(tag)}>)",
                       lambda m: f"<{m.group(1)}{m.group(2).rstrip()} />",
@@ -7922,7 +7930,6 @@ jobs:
                   sys.exit(1)
           print("ALL XML OK")
           PY
-
 
 
 
