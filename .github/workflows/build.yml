@@ -8031,6 +8031,226 @@ jobs:
           PY
 
 
+
+
+
+      - name: Upgrade subtitle fallback (skip only failing URL)
+        run: |
+          python3 - << 'PY'
+          import re, sys
+
+          path = "app/src/main/java/com/stvplus/player/VodPlayerActivity.java"
+          s = open(path, "r", encoding="utf-8").read()
+
+          if "failedSubUrls" in s:
+              print("SKIP: VodPlayerActivity already upgraded")
+              sys.exit(0)
+
+          if "import java.util.Set;" not in s:
+              for anc in ("import java.util.ArrayList;", "import java.util.List;", "import java.util.Locale;"):
+                  if anc in s:
+                      s = s.replace(anc, anc + "\nimport java.util.HashSet;\nimport java.util.Set;", 1)
+                      break
+              else:
+                  sys.exit("ERROR: java.util import anchor not found")
+
+          s, nf = re.subn(
+              r"private boolean retriedNoSubs = false;\s*private boolean skipSubsOnce = false;",
+              """private boolean retriedNoSubs = false;
+              private boolean skipSubsOnce = false;
+              private boolean isSubRetry = false;
+              private int subRetryCount = 0;
+              private int lastSubCount = 0;
+              private final Set<String> failedSubUrls = new HashSet<>();
+              private final Set<String> activeSubNormUrls = new HashSet<>();
+
+              private String normSubUrl(String u) {
+                  if (u == null) return "";
+                  return android.net.Uri.decode(u.trim())
+                          .replaceFirst("(?i)^(http://[^/]+):80(/|$)", "$1$2")
+                          .replaceFirst("(?i)^(https://[^/]+):443(/|$)", "$1$2");
+              }
+
+              private String subFileName(String u) {
+                  if (u == null || u.isEmpty()) return "";
+                  String clean = u;
+                  int q = clean.indexOf('?');
+                  if (q >= 0) clean = clean.substring(0, q);
+                  int sl = clean.lastIndexOf('/');
+                  String fn = (sl >= 0 && sl + 1 < clean.length()) ? clean.substring(sl + 1) : clean;
+                  return fn.length() > 36 ? (fn.substring(0, 36) + "...") : fn;
+              }""",
+              s,
+              count=1,
+          )
+          if nf == 0:
+              sys.exit("ERROR: retriedNoSubs/skipSubsOnce fields not found")
+
+          s, ni = re.subn(
+              r"if\s*\(\s*!skipSubsOnce\s*\)\s*retriedNoSubs\s*=\s*false;\s*boolean\s+useSubs\s*=\s*!isSeries\s*&&\s*!skipSubsOnce;\s*skipSubsOnce\s*=\s*false;",
+              """if (!isSubRetry) {
+                      retriedNoSubs = false;
+                      failedSubUrls.clear();
+                      subRetryCount = 0;
+                  }
+                  isSubRetry = false;
+                  boolean useSubs = !isSeries && !skipSubsOnce;
+                  skipSubsOnce = false;
+                  activeSubNormUrls.clear();
+                  lastSubCount = 0;""",
+              s,
+              count=1,
+          )
+          if ni == 0:
+              sys.exit("ERROR: initAndPlay useSubs anchor not found")
+
+          def find_block_end(text, open_brace_idx):
+              i = open_brace_idx
+              depth = 0
+              in_str = None
+              esc = False
+              while i < len(text):
+                  ch = text[i]
+                  if in_str:
+                      if esc:
+                          esc = False
+                      elif ch == "\\":
+                          esc = True
+                      elif ch == in_str:
+                          in_str = None
+                  else:
+                      if ch in ('"', "'"):
+                          in_str = ch
+                      elif ch == "/" and i + 1 < len(text) and text[i + 1] == "/":
+                          nl = text.find("\n", i)
+                          i = len(text) if nl == -1 else nl
+                      elif ch == "/" and i + 1 < len(text) and text[i + 1] == "*":
+                          cl = text.find("*/", i + 2)
+                          i = len(text) if cl == -1 else cl + 1
+                      elif ch == "{":
+                          depth += 1
+                      elif ch == "}":
+                          depth -= 1
+                          if depth == 0:
+                              return i + 1
+                  i += 1
+              return -1
+
+          m = re.search(r"if\s*\(\s*useSubs\s*\)\s*\{", s)
+          if not m:
+              sys.exit("ERROR: if (useSubs) block not found")
+          end_idx = find_block_end(s, m.end() - 1)
+          if end_idx == -1:
+              sys.exit("ERROR: closing brace for if (useSubs) not found")
+          em = re.match(r"^\s*else\s*\{", s[end_idx:])
+          if em:
+              end_idx = find_block_end(s, end_idx + em.end() - 1)
+              if end_idx == -1:
+                  sys.exit("ERROR: closing brace for else block not found")
+
+          filter_block = """
+                  if (useSubs && !subConfigs.isEmpty()) {
+                      List<MediaItem.SubtitleConfiguration> filteredSubs = new ArrayList<>();
+                      for (MediaItem.SubtitleConfiguration sc : subConfigs) {
+                          if (sc == null || sc.uri == null) continue;
+                          String rawU = sc.uri.toString();
+                          String fixedU = rawU.contains(" ") ? rawU.replace(" ", "%20") : rawU;
+                          String normRaw = normSubUrl(rawU);
+                          String normFix = normSubUrl(fixedU);
+                          if (failedSubUrls.contains(normRaw) || failedSubUrls.contains(normFix)) continue;
+                          if (!fixedU.equals(rawU)) {
+                              sc = new MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(fixedU))
+                                      .setMimeType(sc.mimeType)
+                                      .setLanguage(sc.language)
+                                      .setLabel(sc.label)
+                                      .setSelectionFlags(sc.selectionFlags)
+                                      .build();
+                          }
+                          activeSubNormUrls.add(normRaw);
+                          activeSubNormUrls.add(normFix);
+                          filteredSubs.add(sc);
+                      }
+                      subConfigs = filteredSubs;
+                      lastSubCount = subConfigs.size();
+                  }"""
+          s = s[:end_idx] + filter_block + s[end_idx:]
+
+          pat_err = r"@Override\s*public void onPlayerError\(@NonNull PlaybackException error\)\s*\{.*?\n\s*showControls\(true\);\s*\}"
+          repl_err = r'''@Override
+                    public void onPlayerError(@NonNull PlaybackException error) {
+                        progressBar.setVisibility(View.GONE);
+                        String detail = error.getErrorCodeName();
+                        String failingUrl = "";
+                        Throwable cause = error.getCause();
+                        while (cause != null) {
+                            if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                                HttpDataSource.InvalidResponseCodeException hre =
+                                        (HttpDataSource.InvalidResponseCodeException) cause;
+                                detail = "HTTP " + hre.responseCode;
+                                if (hre.dataSpec != null && hre.dataSpec.uri != null) {
+                                    failingUrl = hre.dataSpec.uri.toString();
+                                }
+                                break;
+                            }
+                            cause = cause.getCause();
+                        }
+                        String lowUrl = failingUrl.toLowerCase(Locale.ROOT);
+                        String normFail = normSubUrl(failingUrl);
+                        String shortName = subFileName(failingUrl);
+                        boolean isSubErr = lowUrl.contains(".srt") || lowUrl.contains(".vtt")
+                                || (!normFail.isEmpty() && activeSubNormUrls.contains(normFail));
+                        boolean isNetErr = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT;
+                        if (!isSeries && isSubErr && !normFail.isEmpty()
+                                && subRetryCount < Math.max(1, subUrls.size())
+                                && lastSubCount > 1
+                                && failedSubUrls.add(normFail)) {
+                            subRetryCount++;
+                            isSubRetry = true;
+                            skipSubsOnce = false;
+                            String msg = "ژێرنڤیس نەهاتە دیتن (" + detail + "): " + shortName + "\nتاقیکرنا ژێرنڤیسێن دی...";
+                            Toast.makeText(VodPlayerActivity.this, msg, Toast.LENGTH_LONG).show();
+                            handler.post(() -> {
+                                if (!isFinishing() && !isDestroyed()) initAndPlay();
+                            });
+                            return;
+                        }
+                        if (!isSeries && !retriedNoSubs && !subUrls.isEmpty() && (isSubErr || isNetErr)) {
+                            retriedNoSubs = true;
+                            skipSubsOnce = true;
+                            isSubRetry = true;
+                            String msg = isSubErr
+                                    ? ("ئاریشە د ژێرنڤیسێ دا (" + detail + ")" + (shortName.isEmpty() ? "" : ": " + shortName) + "\nپەخش بێی ژێرنڤیس")
+                                    : ("دوبارە تاقیکرن بێی ژێرنڤیس (" + detail + ")");
+                            Toast.makeText(VodPlayerActivity.this, msg, Toast.LENGTH_LONG).show();
+                            handler.post(() -> {
+                                if (!isFinishing() && !isDestroyed()) initAndPlay();
+                            });
+                            return;
+                        }
+                        String shortUrl = failingUrl.length() > 68
+                                ? (failingUrl.substring(0, 68) + "...") : failingUrl;
+                        String fullMsg = "خەلەتی: " + detail + (shortUrl.isEmpty() ? "" : ("\n" + shortUrl));
+                        Toast.makeText(VodPlayerActivity.this, fullMsg, Toast.LENGTH_LONG).show();
+                        showControls(true);
+                    }'''
+
+          s, ne = re.subn(pat_err, lambda m: repl_err, s, count=1, flags=re.S)
+          if ne == 0:
+              sys.exit("ERROR: onPlayerError block not found")
+
+          open(path, "w", encoding="utf-8").write(s)
+          print("OK: VodPlayerActivity subtitle filter upgraded")
+          PY
+
+
+
+
+
+          
+
+
           
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
