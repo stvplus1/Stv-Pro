@@ -7878,6 +7878,49 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
+
+
+
+
+      - name: Fix and validate XML files
+        run: |
+          python3 - << 'PY'
+          import glob, re, sys, xml.etree.ElementTree as ET
+          for path in sorted(glob.glob("app/src/main/res/**/*.xml", recursive=True)):
+              txt = open(path, "r", encoding="utf-8").read()
+              orig = txt
+              def fix_case(m):
+                  t, a, sp, c = m.groups()
+                  if t.lower() == c.lower() or ("." in t and t.split(".")[-1].lower() == c.lower()):
+                      return f"<{t}{a}>{sp}</{t}>"
+                  return m.group(0)
+              txt = re.sub(r"<([A-Za-z_][\w.:-]*)([^>]*?)(?<!/)>(\s*)</([A-Za-z_][\w.:-]*)>", fix_case, txt, flags=re.S)
+              for tag in ("androidx.media3.ui.PlayerView", "org.videolan.libvlc.util.VLCVideoLayout"):
+                  txt = re.sub(
+                      rf"<({re.escape(tag)})([^>]*?)(?<!/)>(?!\s*</{re.escape(tag)}>)",
+                      lambda m: f"<{m.group(1)}{m.group(2)} />",
+                      txt,
+                      flags=re.S,
+                  )
+              if txt != orig:
+                  open(path, "w", encoding="utf-8").write(txt)
+                  print("FIXED:", path)
+              try:
+                  ET.fromstring(txt)
+              except ET.ParseError as e:
+                  print(f"XML ERROR in {path}: {e}")
+                  lines = txt.splitlines()
+                  ln = e.position[0]
+                  for i in range(max(1, ln - 4), min(len(lines), ln + 4) + 1):
+                      print(f"{i:4d}: {lines[i-1]}")
+                  sys.exit(1)
+          print("ALL XML OK")
+          PY
+
+
+
+
+          
       - name: Build Debug APK
         run: gradle assembleDebug --no-daemon --stacktrace
 
