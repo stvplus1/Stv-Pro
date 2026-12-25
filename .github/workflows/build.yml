@@ -7881,7 +7881,6 @@ jobs:
 
 
 
-
       - name: Fix and validate XML files
         run: |
           python3 - << 'PY'
@@ -7889,16 +7888,23 @@ jobs:
           for path in sorted(glob.glob("app/src/main/res/**/*.xml", recursive=True)):
               txt = open(path, "r", encoding="utf-8").read()
               orig = txt
-              def fix_case(m):
-                  t, a, sp, c = m.groups()
-                  if t.lower() == c.lower() or ("." in t and t.split(".")[-1].lower() == c.lower()):
-                      return f"<{t}{a}>{sp}</{t}>"
+              txt = re.sub(r"/>\s*</(?:androidx|org|com)>", "/>", txt, flags=re.I)
+              def fix_close(m):
+                  t, a, c = m.groups()
+                  tl, cl = t.lower(), c.lower()
+                  if cl == tl or tl.startswith(cl + ".") or ("." in tl and cl == tl.split(".")[-1]):
+                      return f"<{t}{a.rstrip()} />"
                   return m.group(0)
-              txt = re.sub(r"<([A-Za-z_][\w.:-]*)([^>]*?)(?<!/)>(\s*)</([A-Za-z_][\w.:-]*)>", fix_case, txt, flags=re.S)
+              txt = re.sub(
+                  r"<([A-Za-z_][\w.:-]*)([^>]*?)(?<!/)>\s*</([A-Za-z_][\w.:-]*)>",
+                  fix_close,
+                  txt,
+                  flags=re.S,
+              )
               for tag in ("androidx.media3.ui.PlayerView", "org.videolan.libvlc.util.VLCVideoLayout"):
                   txt = re.sub(
                       rf"<({re.escape(tag)})([^>]*?)(?<!/)>(?!\s*</{re.escape(tag)}>)",
-                      lambda m: f"<{m.group(1)}{m.group(2)} />",
+                      lambda m: f"<{m.group(1)}{m.group(2).rstrip()} />",
                       txt,
                       flags=re.S,
                   )
@@ -7916,6 +7922,7 @@ jobs:
                   sys.exit(1)
           print("ALL XML OK")
           PY
+
 
 
 
