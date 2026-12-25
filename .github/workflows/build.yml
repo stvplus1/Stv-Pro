@@ -140,9 +140,21 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/stvplus/player/model/Channel.java
           package com.stvplus.player.model;
 
+          import java.util.ArrayList;
+          import java.util.List;
           import java.util.Locale;
 
           public class Channel {
+              public static class AudioTrackItem {
+                  public final String name;
+                  public final String url;
+
+                  public AudioTrackItem(String name, String url) {
+                      this.name = name;
+                      this.url = url;
+                  }
+              }
+
               public int id;
               public String name;
               public String url;
@@ -160,6 +172,11 @@ jobs:
               public String bannerText;
               public String bannerImg;
               public String radioBg;
+              public List<AudioTrackItem> audioTracks = new ArrayList<>();
+
+              public boolean hasAudioTracks() {
+                  return audioTracks != null && !audioTracks.isEmpty();
+              }
 
               public boolean hasClearKey() {
                   return drmKeyId != null && !drmKeyId.trim().isEmpty()
@@ -401,7 +418,11 @@ jobs:
                       JSONObject obj = array.optJSONObject(i);
                       if (obj == null) continue;
 
+                      List<Channel.AudioTrackItem> audioTracks = parseAudioTracks(obj);
                       String streamUrl = firstNonEmpty(obj, "url", "Url", "link", "Link", "stream_url", "stream");
+                      if (streamUrl.isEmpty() && !audioTracks.isEmpty()) {
+                          streamUrl = audioTracks.get(0).url;
+                      }
                       if (streamUrl.isEmpty()) continue;
 
                       Channel ch = new Channel();
@@ -426,12 +447,56 @@ jobs:
                       ch.bannerText = firstNonEmpty(obj, "banner_text");
                       ch.bannerImg = firstNonEmpty(obj, "banner_img");
                       ch.radioBg = firstNonEmpty(obj, "radio_bg");
+                      ch.audioTracks = audioTracks;
 
                       result.add(ch);
                   }
 
                   Collections.sort(result, (a, b) -> Integer.compare(a.id, b.id));
                   return result;
+              }
+
+              private List<Channel.AudioTrackItem> parseAudioTracks(JSONObject obj) {
+                  List<Channel.AudioTrackItem> tracks = new ArrayList<>();
+                  Object raw = null;
+                  String[] keys = {"audio_tracks", "audioTracks", "audios"};
+                  for (String k : keys) {
+                      if (obj.has(k) && !obj.isNull(k)) {
+                          raw = obj.opt(k);
+                          break;
+                      }
+                  }
+                  if (raw instanceof JSONArray) {
+                      JSONArray arr = (JSONArray) raw;
+                      for (int i = 0; i < arr.length(); i++) {
+                          addAudioTrackFromObj(tracks, arr.optJSONObject(i));
+                      }
+                  } else if (raw instanceof JSONObject) {
+                      JSONObject mapObj = (JSONObject) raw;
+                      List<String> mapKeys = new ArrayList<>();
+                      Iterator<String> it = mapObj.keys();
+                      while (it.hasNext()) mapKeys.add(it.next());
+                      Collections.sort(mapKeys, (a, b) -> {
+                          try {
+                              return Integer.compare(Integer.parseInt(a), Integer.parseInt(b));
+                          } catch (NumberFormatException e) {
+                              return a.compareTo(b);
+                          }
+                      });
+                      for (String k : mapKeys) {
+                          addAudioTrackFromObj(tracks, mapObj.optJSONObject(k));
+                      }
+                  }
+                  return tracks;
+              }
+
+              private void addAudioTrackFromObj(List<Channel.AudioTrackItem> list, JSONObject tObj) {
+                  if (tObj == null) return;
+                  String url = firstNonEmpty(tObj, "url", "Url", "link", "Link", "stream_url", "stream");
+                  if (url.isEmpty()) return;
+                  String name = firstNonEmpty(tObj, "name", "Name", "label", "title", "lang", "language");
+                  if (name.isEmpty()) name = "دەنگ " + (list.size() + 1);
+                  list.add(new Channel.AudioTrackItem(name, url));
               }
 
               private String normalizeGroup(String raw) {
@@ -941,6 +1006,8 @@ jobs:
           import androidx.media3.common.MimeTypes;
           import androidx.media3.common.PlaybackException;
           import androidx.media3.common.Player;
+          import androidx.media3.common.TrackGroup;
+          import androidx.media3.common.TrackSelectionOverride;
           import androidx.media3.common.Tracks;
           import androidx.media3.common.VideoSize;
           import androidx.media3.common.util.UnstableApi;
@@ -962,13 +1029,59 @@ jobs:
           import org.json.JSONArray;
           import org.json.JSONObject;
           import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.Collections;
           import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.List;
           import java.util.Locale;
           import java.util.Map;
+          import java.util.Set;
 
           @OptIn(markerClass = UnstableApi.class)
           public class PlayerController {
               private static final String DEFAULT_USER_AGENT = "And$MyTV";
+
+              public static class QualityOption {
+                  public final boolean isAuto;
+                  public final String label;
+                  public final String shortLabel;
+                  public final TrackGroup trackGroup;
+                  public final int trackIndex;
+                  public final int height;
+                  public final int bitrate;
+                  public final boolean selected;
+
+                  public QualityOption(boolean isAuto, String label, String shortLabel,
+                                       TrackGroup trackGroup, int trackIndex,
+                                       int height, int bitrate, boolean selected) {
+                      this.isAuto = isAuto;
+                      this.label = label;
+                      this.shortLabel = shortLabel;
+                      this.trackGroup = trackGroup;
+                      this.trackIndex = trackIndex;
+                      this.height = height;
+                      this.bitrate = bitrate;
+                      this.selected = selected;
+                  }
+              }
+
+              public static class EmbeddedAudioOption {
+                  public final String label;
+                  public final TrackGroup trackGroup;
+                  public final int trackIndex;
+                  public final boolean supported;
+                  public final boolean selected;
+
+                  public EmbeddedAudioOption(String label, TrackGroup trackGroup, int trackIndex,
+                                             boolean supported, boolean selected) {
+                      this.label = label;
+                      this.trackGroup = trackGroup;
+                      this.trackIndex = trackIndex;
+                      this.supported = supported;
+                      this.selected = selected;
+                  }
+              }
 
               public interface Callback {
                   void onBuffering();
@@ -978,6 +1091,7 @@ jobs:
                   void onCodecInfo(String codecSummary);
                   void onUnsupportedAudio(String audioCodec);
                   void onAudioTrackReady();
+                  void onTracksUpdated();
               }
 
               private final Context context;
@@ -985,6 +1099,10 @@ jobs:
               private final Callback callback;
               private ExoPlayer player;
               private int resizeModeIndex = 0;
+
+              private TrackGroup manualVideoGroup = null;
+              private int manualVideoTrackIndex = -1;
+              private String manualVideoLabel = "";
 
               public PlayerController(Context context, PlayerView playerView, Callback callback) {
                   this.context = context.getApplicationContext();
@@ -1029,6 +1147,7 @@ jobs:
                               callback.onBuffering();
                           } else if (state == Player.STATE_READY) {
                               callback.onReady();
+                              callback.onTracksUpdated();
                           }
                       }
 
@@ -1080,6 +1199,7 @@ jobs:
 
                           String summary = videoCodec.isEmpty() ? finalAudio : videoCodec + "/" + finalAudio;
                           callback.onCodecInfo(summary);
+                          callback.onTracksUpdated();
                       }
 
                       @Override
@@ -1100,6 +1220,14 @@ jobs:
                   playWithHeaders(ch, ch.url, null, null);
               }
 
+              public void playUrl(Channel ch, String url) {
+                  if (ch == null) {
+                      callback.onError(-1, "INVALID_URL");
+                      return;
+                  }
+                  playWithHeaders(ch, url, null, null);
+              }
+
               public void playWithHeaders(Channel ch, String streamUrl, Map<String, String> extraHeaders, String customUserAgent) {
                   if (ch == null || streamUrl == null || streamUrl.trim().isEmpty()) {
                       callback.onError(-1, "INVALID_URL");
@@ -1107,6 +1235,19 @@ jobs:
                   }
                   ensurePlayer();
                   callback.onBuffering();
+
+                  manualVideoGroup = null;
+                  manualVideoTrackIndex = -1;
+                  manualVideoLabel = "";
+                  player.setTrackSelectionParameters(
+                          player.getTrackSelectionParameters()
+                                  .buildUpon()
+                                  .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                  .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                                  .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                  .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                  .build()
+                  );
 
                   Map<String, String> headers = new HashMap<>();
                   if (extraHeaders != null) {
@@ -1171,7 +1312,163 @@ jobs:
                   player.setPlayWhenReady(true);
               }
 
+              public List<QualityOption> getVideoQualities() {
+                  List<QualityOption> result = new ArrayList<>();
+                  if (player == null) return result;
+
+                  Tracks tracks = player.getCurrentTracks();
+                  List<QualityOption> raw = new ArrayList<>();
+                  Set<String> seen = new HashSet<>();
+
+                  for (Tracks.Group group : tracks.getGroups()) {
+                      if (group.getType() != C.TRACK_TYPE_VIDEO) continue;
+                      TrackGroup tg = group.getMediaTrackGroup();
+                      for (int i = 0; i < group.length; i++) {
+                          if (!group.isTrackSupported(i)) continue;
+                          Format f = group.getTrackFormat(i);
+                          int h = f.height > 0 ? f.height : 0;
+                          int br = f.bitrate > 0 ? f.bitrate : 0;
+                          if (h == 0 && br == 0) continue;
+
+                          String dedupKey = h + "x" + (br / 50000);
+                          if (!seen.add(dedupKey)) continue;
+
+                          String resText = h > 0 ? (h + "p") : formatBitrate(br);
+                          String brText = (h > 0 && br > 0) ? (" • " + formatBitrate(br)) : "";
+                          boolean isSelected = (manualVideoGroup != null
+                                  && manualVideoGroup.equals(tg)
+                                  && manualVideoTrackIndex == i);
+                          raw.add(new QualityOption(false, resText + brText, resText, tg, i, h, br, isSelected));
+                      }
+                  }
+
+                  if (raw.isEmpty()) return result;
+
+                  Collections.sort(raw, (a, b) -> {
+                      if (a.height != b.height) return Integer.compare(b.height, a.height);
+                      return Integer.compare(b.bitrate, a.bitrate);
+                  });
+
+                  boolean isAuto = (manualVideoGroup == null);
+                  result.add(new QualityOption(true, "ئۆتۆماتیکی (Auto)", "Auto", null, -1, 0, 0, isAuto));
+                  result.addAll(raw);
+                  return result;
+              }
+
+              public String getManualVideoLabel() {
+                  return manualVideoGroup != null ? manualVideoLabel : "";
+              }
+
+              public void selectVideoQuality(QualityOption option) {
+                  if (player == null || option == null) return;
+                  if (option.isAuto) {
+                      manualVideoGroup = null;
+                      manualVideoTrackIndex = -1;
+                      manualVideoLabel = "";
+                      player.setTrackSelectionParameters(
+                              player.getTrackSelectionParameters()
+                                      .buildUpon()
+                                      .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                      .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                                      .build()
+                      );
+                  } else {
+                      manualVideoGroup = option.trackGroup;
+                      manualVideoTrackIndex = option.trackIndex;
+                      manualVideoLabel = option.shortLabel;
+                      player.setTrackSelectionParameters(
+                              player.getTrackSelectionParameters()
+                                      .buildUpon()
+                                      .setOverrideForType(new TrackSelectionOverride(option.trackGroup, option.trackIndex))
+                                      .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                                      .build()
+                      );
+                  }
+                  callback.onTracksUpdated();
+              }
+
+              public List<EmbeddedAudioOption> getEmbeddedAudioTracks() {
+                  List<EmbeddedAudioOption> result = new ArrayList<>();
+                  if (player == null) return result;
+
+                  Tracks tracks = player.getCurrentTracks();
+                  int idx = 1;
+                  for (Tracks.Group group : tracks.getGroups()) {
+                      if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+                      TrackGroup tg = group.getMediaTrackGroup();
+                      for (int i = 0; i < group.length; i++) {
+                          Format f = group.getTrackFormat(i);
+                          boolean supported = group.isTrackSupported(i);
+                          boolean selected = group.isTrackSelected(i);
+
+                          String name = "";
+                          if (f.label != null && !f.label.trim().isEmpty()) {
+                              name = f.label.trim();
+                          } else if (f.language != null && !f.language.trim().isEmpty()) {
+                              name = friendlyLanguage(f.language);
+                          }
+                          if (name.isEmpty()) name = "دەنگ " + idx;
+
+                          String codec = shortCodec(f);
+                          StringBuilder label = new StringBuilder(name);
+                          if (!codec.equals("unknown")) {
+                              label.append(" (").append(codec).append(")");
+                          }
+                          if (!supported) {
+                              label.append(" (!)");
+                          }
+
+                          result.add(new EmbeddedAudioOption(label.toString(), tg, i, supported, selected));
+                          idx++;
+                      }
+                  }
+                  return result;
+              }
+
+              public void selectEmbeddedAudioTrack(EmbeddedAudioOption option) {
+                  if (player == null || option == null) return;
+                  player.setTrackSelectionParameters(
+                          player.getTrackSelectionParameters()
+                                  .buildUpon()
+                                  .setOverrideForType(new TrackSelectionOverride(option.trackGroup, option.trackIndex))
+                                  .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                  .build()
+                  );
+                  callback.onTracksUpdated();
+              }
+
+              private String friendlyLanguage(String rawLang) {
+                  if (rawLang == null) return "";
+                  String l = rawLang.trim().toLowerCase(Locale.ROOT);
+                  if (l.isEmpty() || l.equals("und") || l.equals("zxx") || l.equals("unknown")) return "";
+                  if (l.contains("kmr")) return "Kurmancî";
+                  if (l.contains("ckb")) return "Soranî";
+                  if (l.startsWith("ku")) return "Kurdî";
+                  if (l.startsWith("ar")) return "عەرەبی";
+                  if (l.startsWith("en")) return "English";
+                  if (l.startsWith("tr")) return "Türkçe";
+                  if (l.startsWith("fa") || l.startsWith("per")) return "فارسی";
+                  if (l.startsWith("fr")) return "Français";
+                  if (l.startsWith("de") || l.startsWith("ger")) return "Deutsch";
+                  if (l.startsWith("es")) return "Español";
+                  if (l.startsWith("ru")) return "Русский";
+                  return rawLang.trim().toUpperCase(Locale.ROOT);
+              }
+
+              private String formatBitrate(int bps) {
+                  if (bps >= 1_000_000) {
+                      return String.format(Locale.ROOT, "%.1f Mbps", bps / 1_000_000f);
+                  }
+                  if (bps > 0) {
+                      return (bps / 1000) + " kbps";
+                  }
+                  return "";
+              }
+
               public void stop() {
+                  manualVideoGroup = null;
+                  manualVideoTrackIndex = -1;
+                  manualVideoLabel = "";
                   if (player != null) {
                       player.stop();
                       player.clearMediaItems();
@@ -1285,10 +1582,23 @@ jobs:
           import org.videolan.libvlc.MediaPlayer;
           import org.videolan.libvlc.util.VLCVideoLayout;
           import java.util.ArrayList;
+          import java.util.List;
           import java.util.Map;
 
           public class VlcPlayerController {
               private static final String DEFAULT_USER_AGENT = "And$MyTV";
+
+              public static class VlcAudioTrack {
+                  public final int id;
+                  public final String name;
+                  public final boolean selected;
+
+                  public VlcAudioTrack(int id, String name, boolean selected) {
+                      this.id = id;
+                      this.name = name;
+                      this.selected = selected;
+                  }
+              }
 
               public interface Callback {
                   void onBuffering();
@@ -1395,6 +1705,30 @@ jobs:
                   } catch (Throwable t) {
                       callback.onError("VLC_LOAD_ERROR");
                   }
+              }
+
+              public List<VlcAudioTrack> getAudioTracks() {
+                  List<VlcAudioTrack> list = new ArrayList<>();
+                  if (mediaPlayer == null) return list;
+                  try {
+                      MediaPlayer.TrackDescription[] tracks = mediaPlayer.getAudioTracks();
+                      int currentId = mediaPlayer.getAudioTrack();
+                      if (tracks == null) return list;
+                      for (MediaPlayer.TrackDescription td : tracks) {
+                          if (td == null || td.id == -1) continue;
+                          String label = (td.name == null || td.name.trim().isEmpty())
+                                  ? ("دەنگ " + (list.size() + 1)) : td.name.trim();
+                          list.add(new VlcAudioTrack(td.id, label, td.id == currentId));
+                      }
+                  } catch (Throwable ignored) { }
+                  return list;
+              }
+
+              public void selectAudioTrack(int trackId) {
+                  if (mediaPlayer == null) return;
+                  try {
+                      mediaPlayer.setAudioTrack(trackId);
+                  } catch (Throwable ignored) { }
               }
 
               public void applyResizeMode(int resizeModeIndex) {
@@ -1624,17 +1958,23 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/stvplus/player/MainActivity.java
           package com.stvplus.player;
 
+          import android.app.Dialog;
+          import android.graphics.Color;
+          import android.graphics.drawable.ColorDrawable;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
           import android.text.Editable;
           import android.text.TextWatcher;
           import android.view.KeyEvent;
+          import android.view.LayoutInflater;
           import android.view.View;
+          import android.view.Window;
           import android.view.WindowManager;
           import android.widget.Button;
           import android.widget.EditText;
           import android.widget.ImageView;
+          import android.widget.LinearLayout;
           import android.widget.TextView;
           import android.widget.Toast;
           import androidx.appcompat.app.AppCompatActivity;
@@ -1655,11 +1995,24 @@ jobs:
           import java.util.ArrayList;
           import java.util.LinkedHashMap;
           import java.util.List;
+          import java.util.Locale;
           import java.util.Map;
 
           public class MainActivity extends AppCompatActivity {
               private static final String GRP_ALL = "هەمی";
               private static final String GRP_FAV = "دڵخواز";
+
+              private static class OptionItem {
+                  final String label;
+                  final boolean selected;
+                  final Runnable action;
+
+                  OptionItem(String label, boolean selected, Runnable action) {
+                      this.label = label;
+                      this.selected = selected;
+                      this.action = action;
+                  }
+              }
 
               private StorageManager storage;
               private ChannelRepository repository;
@@ -1672,7 +2025,7 @@ jobs:
               private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups;
               private TextView tvLoader, tvIbName, tvIbRes, tvIbCodec;
               private ImageView ivIbLogo;
-              private Button btnFit, btnSrcFirebase, btnSrcJson, btnToggleGroups;
+              private Button btnQuality, btnAudio, btnFit, btnSrcFirebase, btnSrcJson, btnToggleGroups;
               private EditText etSearch;
               private RecyclerView rvGroups, rvChannels;
 
@@ -1684,6 +2037,7 @@ jobs:
               private String selectedGroup = GRP_ALL;
               private Channel currentChannel = null;
               private int currentPlayIndex = -1;
+              private int activeCustomAudioIndex = -1;
               private boolean sniffFallbackTried = false;
               private boolean vlcFallbackTried = false;
               private boolean vlcActive = false;
@@ -1692,10 +2046,16 @@ jobs:
               private String lastPlayedUa = null;
               private String lastVideoCodec = "";
               private String pendingUnsupportedAudio = "";
+              private Dialog activeOptionDialog = null;
 
               private final Handler uiHandler = new Handler(Looper.getMainLooper());
-              private final Runnable hideInfoBarTask = () -> infoBar.setVisibility(View.GONE);
+              private final Runnable hideInfoBarTask = () -> {
+                  if (activeOptionDialog == null) {
+                      infoBar.setVisibility(View.GONE);
+                  }
+              };
               private final Runnable hideMenuTask = () -> setMenuVisible(false, false);
+              private final Runnable updateButtonsDelayedTask = this::updateTrackButtons;
               private final Runnable switchToVlcTask = () -> {
                   if (isFinishing() || isDestroyed()) return;
                   if (currentChannel == null || vlcFallbackTried || vlcActive || currentChannel.hasClearKey()) return;
@@ -1710,6 +2070,7 @@ jobs:
                   String prefix = lastVideoCodec.isEmpty() ? "" : lastVideoCodec + "/";
                   tvIbCodec.setText(prefix + pendingUnsupportedAudio + " [VLC]");
                   tvLoader.setText("VLC: " + currentChannel.name + "...");
+                  updateTrackButtons();
 
                   vlcController.play(
                           lastPlayedUrl,
@@ -1751,6 +2112,8 @@ jobs:
                   tvIbRes = findViewById(R.id.tvIbRes);
                   tvIbCodec = findViewById(R.id.tvIbCodec);
                   ivIbLogo = findViewById(R.id.ivIbLogo);
+                  btnQuality = findViewById(R.id.btnQuality);
+                  btnAudio = findViewById(R.id.btnAudio);
                   btnFit = findViewById(R.id.btnFit);
                   btnSrcFirebase = findViewById(R.id.btnSrcFirebase);
                   btnSrcJson = findViewById(R.id.btnSrcJson);
@@ -1786,10 +2149,10 @@ jobs:
                           if (vlcActive || isFinishing() || isDestroyed()) return;
                           if (currentChannel != null
                                   && !sniffFallbackTried
-                                  && !currentChannel.isSniff()
+                                  && !shouldSniffUrl(currentChannel, lastPlayedUrl)
                                   && errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
                               sniffFallbackTried = true;
-                              startSniffAndPlay(currentChannel);
+                              startSniffAndPlayUrl(currentChannel, lastPlayedUrl);
                               return;
                           }
                           loaderBox.setVisibility(View.GONE);
@@ -1827,6 +2190,12 @@ jobs:
                           if (vlcActive) return;
                           uiHandler.removeCallbacks(switchToVlcTask);
                       }
+
+                      @Override
+                      public void onTracksUpdated() {
+                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          updateTrackButtons();
+                      }
                   });
 
                   vlcController = new VlcPlayerController(this, vlcVideoLayout, new VlcPlayerController.Callback() {
@@ -1842,6 +2211,9 @@ jobs:
                           if (!vlcActive || isFinishing() || isDestroyed()) return;
                           loaderBox.setVisibility(View.GONE);
                           errorScreen.setVisibility(View.GONE);
+                          updateTrackButtons();
+                          uiHandler.removeCallbacks(updateButtonsDelayedTask);
+                          uiHandler.postDelayed(updateButtonsDelayedTask, 800L);
                       }
 
                       @Override
@@ -1891,6 +2263,9 @@ jobs:
               }
 
               private void setupListeners() {
+                  btnQuality.setOnClickListener(v -> openQualityPicker());
+                  btnAudio.setOnClickListener(v -> openAudioPicker());
+
                   btnFit.setOnClickListener(v -> {
                       String label = playerController.cycleResizeMode();
                       if (vlcActive) {
@@ -1919,6 +2294,228 @@ jobs:
                           resetMenuTimer();
                       }
                   });
+              }
+
+              private void openQualityPicker() {
+                  if (currentChannel == null) return;
+                  if (vlcActive) {
+                      Toast.makeText(this, "گوهۆڕینا کوالیتی د دۆخێ VLC دا بەردەست نینە", Toast.LENGTH_SHORT).show();
+                      showInfoBarTemp();
+                      return;
+                  }
+                  List<PlayerController.QualityOption> qualities = playerController.getVideoQualities();
+                  if (qualities.size() <= 1) {
+                      Toast.makeText(this, "کوالیتی هێشتا نەهاتییە دیتن", Toast.LENGTH_SHORT).show();
+                      showInfoBarTemp();
+                      return;
+                  }
+                  if (qualities.size() == 2) {
+                      Toast.makeText(this, "ئەڤ کەناڵە ب تنێ ئێک کوالیتی هەیە: " + qualities.get(1).label, Toast.LENGTH_SHORT).show();
+                      showInfoBarTemp();
+                      return;
+                  }
+
+                  List<OptionItem> items = new ArrayList<>();
+                  for (PlayerController.QualityOption opt : qualities) {
+                      final PlayerController.QualityOption chosen = opt;
+                      items.add(new OptionItem(chosen.label, chosen.selected, () -> {
+                          playerController.selectVideoQuality(chosen);
+                          updateTrackButtons();
+                          Toast.makeText(MainActivity.this, "کوالیتی: " + chosen.label, Toast.LENGTH_SHORT).show();
+                      }));
+                  }
+                  showOptionDialog("هەڵبژارتنا کوالیتیێ", items, btnQuality);
+              }
+
+              private void openAudioPicker() {
+                  if (currentChannel == null) return;
+                  final Channel ch = currentChannel;
+                  List<OptionItem> items = new ArrayList<>();
+
+                  if (ch.hasAudioTracks()) {
+                      for (int i = 0; i < ch.audioTracks.size(); i++) {
+                          final int idx = i;
+                          Channel.AudioTrackItem track = ch.audioTracks.get(i);
+                          boolean selected = (idx == activeCustomAudioIndex);
+                          items.add(new OptionItem(track.name, selected, () -> switchCustomAudioTrack(ch, idx)));
+                      }
+                  }
+
+                  if (vlcActive) {
+                      List<VlcPlayerController.VlcAudioTrack> vlcTracks = vlcController.getAudioTracks();
+                      if (!ch.hasAudioTracks() || vlcTracks.size() > 1) {
+                          for (VlcPlayerController.VlcAudioTrack vt : vlcTracks) {
+                              final VlcPlayerController.VlcAudioTrack chosen = vt;
+                              String label = ch.hasAudioTracks() ? ("ناڤ ستریم: " + chosen.name) : chosen.name;
+                              items.add(new OptionItem(label, !ch.hasAudioTracks() && chosen.selected, () -> {
+                                  vlcController.selectAudioTrack(chosen.id);
+                                  updateTrackButtons();
+                                  Toast.makeText(MainActivity.this, "دەنگ: " + chosen.name, Toast.LENGTH_SHORT).show();
+                              }));
+                          }
+                      }
+                  } else {
+                      List<PlayerController.EmbeddedAudioOption> embTracks = playerController.getEmbeddedAudioTracks();
+                      if (!ch.hasAudioTracks() || embTracks.size() > 1) {
+                          for (PlayerController.EmbeddedAudioOption et : embTracks) {
+                              final PlayerController.EmbeddedAudioOption chosen = et;
+                              String label = ch.hasAudioTracks() ? ("ناڤ ستریم: " + chosen.label) : chosen.label;
+                              items.add(new OptionItem(label, !ch.hasAudioTracks() && chosen.selected, () -> {
+                                  if (!chosen.supported && !ch.hasClearKey()) {
+                                      pendingUnsupportedAudio = "vlc";
+                                      vlcFallbackTried = false;
+                                      Toast.makeText(MainActivity.this, "ئەڤ دەنگە پێدڤی ب VLC یە، دێ هێتە ڤەکرن...", Toast.LENGTH_SHORT).show();
+                                      uiHandler.removeCallbacks(switchToVlcTask);
+                                      uiHandler.post(switchToVlcTask);
+                                  } else {
+                                      playerController.selectEmbeddedAudioTrack(chosen);
+                                      updateTrackButtons();
+                                      Toast.makeText(MainActivity.this, "دەنگ: " + chosen.label, Toast.LENGTH_SHORT).show();
+                                  }
+                              }));
+                          }
+                      }
+                  }
+
+                  if (items.isEmpty()) {
+                      Toast.makeText(this, "هیچ دەنگەکێ دی نەهاتە دیتن", Toast.LENGTH_SHORT).show();
+                      showInfoBarTemp();
+                      return;
+                  }
+                  if (items.size() == 1 && !ch.hasAudioTracks()) {
+                      Toast.makeText(this, "ئەڤ کەناڵە ب تنێ ئێک دەنگ هەیە: " + items.get(0).label, Toast.LENGTH_SHORT).show();
+                      showInfoBarTemp();
+                      return;
+                  }
+                  showOptionDialog("هەڵبژارتنا دەنگی", items, btnAudio);
+              }
+
+              private void showOptionDialog(String title, List<OptionItem> items, View returnFocusView) {
+                  dismissOptionDialog();
+                  uiHandler.removeCallbacks(hideInfoBarTask);
+
+                  Dialog dialog = new Dialog(this);
+                  dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                  View view = LayoutInflater.from(this).inflate(R.layout.dialog_options, null);
+                  dialog.setContentView(view);
+
+                  Window window = dialog.getWindow();
+                  if (window != null) {
+                      window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                      float density = getResources().getDisplayMetrics().density;
+                      int maxWidth = (int) (360 * density);
+                      int screenWidth = getResources().getDisplayMetrics().widthPixels - (int) (48 * density);
+                      window.setLayout(Math.min(maxWidth, screenWidth), WindowManager.LayoutParams.WRAP_CONTENT);
+                      window.setDimAmount(0.6f);
+                  }
+
+                  TextView tvTitle = view.findViewById(R.id.tvDialogTitle);
+                  LinearLayout container = view.findViewById(R.id.optionsContainer);
+                  tvTitle.setText(title);
+
+                  View focusTarget = null;
+                  LayoutInflater inflater = LayoutInflater.from(this);
+                  for (OptionItem item : items) {
+                      View row = inflater.inflate(R.layout.item_option, container, false);
+                      TextView tvLabel = row.findViewById(R.id.tvOptionLabel);
+                      TextView tvCheck = row.findViewById(R.id.tvOptionCheck);
+
+                      tvLabel.setText(item.label);
+                      tvCheck.setVisibility(item.selected ? View.VISIBLE : View.INVISIBLE);
+                      row.setActivated(item.selected);
+                      if (item.selected && focusTarget == null) focusTarget = row;
+
+                      final OptionItem picked = item;
+                      row.setOnClickListener(v -> {
+                          dismissOptionDialog();
+                          picked.action.run();
+                      });
+                      container.addView(row);
+                  }
+
+                  if (focusTarget == null && container.getChildCount() > 0) {
+                      focusTarget = container.getChildAt(0);
+                  }
+
+                  dialog.setCanceledOnTouchOutside(true);
+                  dialog.setOnDismissListener(d -> {
+                      if (activeOptionDialog == dialog) {
+                          activeOptionDialog = null;
+                      }
+                      showInfoBarTemp();
+                      if (returnFocusView != null && infoBar.getVisibility() == View.VISIBLE) {
+                          returnFocusView.requestFocus();
+                      }
+                  });
+
+                  activeOptionDialog = dialog;
+                  dialog.show();
+                  if (focusTarget != null) {
+                      final View target = focusTarget;
+                      target.post(target::requestFocus);
+                  }
+              }
+
+              private void dismissOptionDialog() {
+                  if (activeOptionDialog != null) {
+                      try {
+                          if (activeOptionDialog.isShowing()) {
+                              activeOptionDialog.dismiss();
+                          }
+                      } catch (Exception ignored) { }
+                      activeOptionDialog = null;
+                  }
+              }
+
+              private void updateTrackButtons() {
+                  if (currentChannel == null) {
+                      btnAudio.setText("♪ دەنگ");
+                      btnAudio.setAlpha(0.65f);
+                      btnQuality.setText("کوالیتی");
+                      btnQuality.setAlpha(0.65f);
+                      return;
+                  }
+
+                  if (currentChannel.hasAudioTracks()
+                          && activeCustomAudioIndex >= 0
+                          && activeCustomAudioIndex < currentChannel.audioTracks.size()) {
+                      String name = currentChannel.audioTracks.get(activeCustomAudioIndex).name;
+                      if (name.length() > 10) name = name.substring(0, 10) + "…";
+                      btnAudio.setText("♪ " + name);
+                      btnAudio.setAlpha(1.0f);
+                  } else {
+                      int audioCount = vlcActive
+                              ? vlcController.getAudioTracks().size()
+                              : playerController.getEmbeddedAudioTracks().size();
+                      if (audioCount > 1) {
+                          btnAudio.setText("♪ دەنگ (" + audioCount + ")");
+                          btnAudio.setAlpha(1.0f);
+                      } else {
+                          btnAudio.setText("♪ دەنگ");
+                          btnAudio.setAlpha(0.65f);
+                      }
+                  }
+
+                  if (vlcActive) {
+                      btnQuality.setText("کوالیتی");
+                      btnQuality.setAlpha(0.65f);
+                  } else {
+                      List<PlayerController.QualityOption> qualities = playerController.getVideoQualities();
+                      String manualLabel = playerController.getManualVideoLabel();
+                      if (!manualLabel.isEmpty()) {
+                          btnQuality.setText(manualLabel + " ▾");
+                          btnQuality.setAlpha(1.0f);
+                      } else if (qualities.size() > 2) {
+                          btnQuality.setText("Auto ▾");
+                          btnQuality.setAlpha(1.0f);
+                      } else if (qualities.size() == 2) {
+                          btnQuality.setText(qualities.get(1).shortLabel);
+                          btnQuality.setAlpha(0.65f);
+                      } else {
+                          btnQuality.setText("کوالیتی");
+                          btnQuality.setAlpha(0.65f);
+                      }
+                  }
               }
 
               private void switchSource(String source) {
@@ -2012,6 +2609,7 @@ jobs:
               }
 
               private void playChannel(Channel ch, int index) {
+                  dismissOptionDialog();
                   currentChannel = ch;
                   currentPlayIndex = index;
                   sniffFallbackTried = false;
@@ -2024,7 +2622,19 @@ jobs:
                   pendingUnsupportedAudio = "";
                   storage.setLastChannelId(ch.id);
 
+                  activeCustomAudioIndex = -1;
+                  if (ch.hasAudioTracks()) {
+                      for (int i = 0; i < ch.audioTracks.size(); i++) {
+                          if (ch.audioTracks.get(i).url.equals(ch.url)) {
+                              activeCustomAudioIndex = i;
+                              break;
+                          }
+                      }
+                      if (activeCustomAudioIndex == -1) activeCustomAudioIndex = 0;
+                  }
+
                   uiHandler.removeCallbacks(switchToVlcTask);
+                  uiHandler.removeCallbacks(updateButtonsDelayedTask);
                   streamSniffer.cancel();
                   vlcController.stop();
                   playerController.stop();
@@ -2037,6 +2647,7 @@ jobs:
                   tvIbRes.setText("---");
                   tvIbCodec.setText("---");
                   btnFit.setText(playerController.getResizeLabel());
+                  updateTrackButtons();
 
                   if (ch.logo != null && !ch.logo.trim().isEmpty()) {
                       Glide.with(this).load(ch.logo).override(96, 96).centerInside()
@@ -2048,19 +2659,81 @@ jobs:
                   channelAdapter.setPlayingId(ch.id);
                   showInfoBarTemp();
 
-                  if (ch.isSniff()) {
-                      startSniffAndPlay(ch);
+                  if (shouldSniffUrl(ch, ch.url)) {
+                      startSniffAndPlayUrl(ch, ch.url);
                   } else {
                       playerController.play(ch);
                   }
               }
 
-              private void startSniffAndPlay(Channel ch) {
+              private void switchCustomAudioTrack(Channel ch, int trackIdx) {
+                  if (ch == null || !ch.hasAudioTracks() || trackIdx < 0 || trackIdx >= ch.audioTracks.size()) return;
+                  Channel.AudioTrackItem track = ch.audioTracks.get(trackIdx);
+                  if (trackIdx == activeCustomAudioIndex && track.url.equals(lastPlayedUrl)) return;
+
+                  activeCustomAudioIndex = trackIdx;
+                  sniffFallbackTried = false;
+                  vlcFallbackTried = false;
+                  vlcActive = false;
+                  lastPlayedUrl = track.url;
+                  lastPlayedHeaders = null;
+                  lastPlayedUa = null;
+                  lastVideoCodec = "";
+                  pendingUnsupportedAudio = "";
+
+                  uiHandler.removeCallbacks(switchToVlcTask);
+                  uiHandler.removeCallbacks(updateButtonsDelayedTask);
+                  streamSniffer.cancel();
+                  vlcController.stop();
+                  playerController.stop();
+
+                  vlcVideoLayout.setVisibility(View.GONE);
+                  playerView.setVisibility(View.VISIBLE);
+
+                  tvLoader.setText("دەنگ: " + track.name + "...");
+                  tvIbRes.setText("---");
+                  tvIbCodec.setText("---");
+                  updateTrackButtons();
+                  showInfoBarTemp();
+
+                  if (shouldSniffUrl(ch, track.url)) {
+                      startSniffAndPlayUrl(ch, track.url);
+                  } else {
+                      playerController.playUrl(ch, track.url);
+                  }
+                  Toast.makeText(this, "دەنگ هاتە گوهۆڕین بۆ: " + track.name, Toast.LENGTH_SHORT).show();
+              }
+
+              private boolean shouldSniffUrl(Channel ch, String url) {
+                  String t = ch.type == null ? "" : ch.type.trim().toLowerCase(Locale.ROOT);
+                  if (t.equals("sniff") || t.equals("extract") || t.equals("web") || t.equals("iframe")) {
+                      return true;
+                  }
+                  if (t.equals("hls") || t.equals("dash") || t.equals("shaka")
+                          || t.equals("mp4") || t.equals("radio") || t.equals("audio")) {
+                      return false;
+                  }
+                  String u = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+                  String path = u;
+                  int q = path.indexOf('?');
+                  if (q != -1) path = path.substring(0, q);
+                  int h = path.indexOf('#');
+                  if (h != -1) path = path.substring(0, h);
+                  if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4")
+                          || path.endsWith(".mkv") || path.endsWith(".ts") || path.endsWith(".flv")
+                          || path.endsWith(".aac") || path.endsWith(".mp3")) {
+                      return false;
+                  }
+                  return path.endsWith(".html") || path.endsWith(".htm")
+                          || u.contains("watchtv.php") || u.contains("watch_channel.php");
+              }
+
+              private void startSniffAndPlayUrl(Channel ch, String url) {
                   errorScreen.setVisibility(View.GONE);
                   loaderBox.setVisibility(View.VISIBLE);
                   tvLoader.setText("دەرهێنانا لینکێ " + ch.name + "...");
 
-                  streamSniffer.sniff(ch.url, new StreamSniffer.Callback() {
+                  streamSniffer.sniff(url, new StreamSniffer.Callback() {
                       @Override
                       public void onFound(StreamSniffer.SniffResult result) {
                           if (isFinishing() || isDestroyed() || currentChannel != ch) return;
@@ -2107,10 +2780,19 @@ jobs:
                   });
               }
 
+              private boolean isInfoBarFocused() {
+                  View focused = getCurrentFocus();
+                  if (focused == null) return false;
+                  int id = focused.getId();
+                  return id == R.id.btnFit || id == R.id.btnAudio || id == R.id.btnQuality;
+              }
+
               private void showInfoBarTemp() {
                   infoBar.setVisibility(View.VISIBLE);
                   uiHandler.removeCallbacks(hideInfoBarTask);
-                  uiHandler.postDelayed(hideInfoBarTask, 6_000);
+                  if (activeOptionDialog == null) {
+                      uiHandler.postDelayed(hideInfoBarTask, 8_000);
+                  }
               }
 
               private void resetMenuTimer() {
@@ -2128,6 +2810,9 @@ jobs:
 
                       if (!menuOpen) {
                           if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                              if (infoBar.getVisibility() == View.VISIBLE && isInfoBarFocused()) {
+                                  return super.dispatchKeyEvent(event);
+                              }
                               setMenuVisible(true, false);
                               return true;
                           } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
@@ -2141,8 +2826,16 @@ jobs:
                               }
                               return true;
                           } else if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                              showInfoBarTemp();
-                              btnFit.requestFocus();
+                              if (infoBar.getVisibility() != View.VISIBLE || !isInfoBarFocused()) {
+                                  showInfoBarTemp();
+                                  btnAudio.requestFocus();
+                                  return true;
+                              } else {
+                                  showInfoBarTemp();
+                              }
+                          } else if (code == KeyEvent.KEYCODE_BACK && infoBar.getVisibility() == View.VISIBLE) {
+                              uiHandler.removeCallbacks(hideInfoBarTask);
+                              infoBar.setVisibility(View.GONE);
                               return true;
                           }
                       } else {
@@ -2173,13 +2866,21 @@ jobs:
               protected void onStart() {
                   super.onStart();
                   if (currentChannel != null) {
-                      if (vlcActive && lastPlayedUrl != null && !lastPlayedUrl.trim().isEmpty()) {
-                          vlcController.play(lastPlayedUrl, lastPlayedHeaders, lastPlayedUa,
+                      String baseUrl = (currentChannel.hasAudioTracks()
+                              && activeCustomAudioIndex >= 0
+                              && activeCustomAudioIndex < currentChannel.audioTracks.size())
+                              ? currentChannel.audioTracks.get(activeCustomAudioIndex).url
+                              : currentChannel.url;
+                      String resumeUrl = (lastPlayedUrl != null && !lastPlayedUrl.trim().isEmpty())
+                              ? lastPlayedUrl : baseUrl;
+
+                      if (vlcActive) {
+                          vlcController.play(resumeUrl, lastPlayedHeaders, lastPlayedUa,
                                   currentChannel, playerController.getResizeModeIndex());
-                      } else if (currentChannel.isSniff()) {
-                          startSniffAndPlay(currentChannel);
+                      } else if (shouldSniffUrl(currentChannel, baseUrl)) {
+                          startSniffAndPlayUrl(currentChannel, baseUrl);
                       } else {
-                          playerController.play(currentChannel);
+                          playerController.playWithHeaders(currentChannel, resumeUrl, lastPlayedHeaders, lastPlayedUa);
                       }
                   }
               }
@@ -2187,7 +2888,9 @@ jobs:
               @Override
               protected void onStop() {
                   super.onStop();
+                  dismissOptionDialog();
                   uiHandler.removeCallbacks(switchToVlcTask);
+                  uiHandler.removeCallbacks(updateButtonsDelayedTask);
                   streamSniffer.cancel();
                   playerController.release();
                   vlcController.release();
@@ -2196,6 +2899,7 @@ jobs:
               @Override
               protected void onDestroy() {
                   super.onDestroy();
+                  dismissOptionDialog();
                   repository.cancel();
                   streamSniffer.cancel();
                   uiHandler.removeCallbacksAndMessages(null);
@@ -2277,6 +2981,116 @@ jobs:
                   </shape>
               </item>
           </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_info_btn.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#3DEF233C" />
+                      <stroke android:width="1.5dp" android:color="#FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#24FFFFFF" />
+                      <stroke android:width="1dp" android:color="#55FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_dialog.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <solid android:color="#F20A0E17" />
+              <stroke android:width="1.5dp" android:color="#33FFFFFF" />
+              <corners android:radius="12dp" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/dialog_options.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:background="@drawable/bg_dialog"
+              android:layoutDirection="ltr"
+              android:orientation="vertical"
+              android:padding="14dp">
+
+              <TextView
+                  android:id="@+id/tvDialogTitle"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:paddingBottom="10dp"
+                  android:text="هەڵبژارتن"
+                  android:textColor="#FFFFFF"
+                  android:textSize="17sp"
+                  android:textStyle="bold" />
+
+              <View
+                  android:layout_width="match_parent"
+                  android:layout_height="1.5dp"
+                  android:layout_marginBottom="8dp"
+                  android:background="#66EF233C" />
+
+              <ScrollView
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:fadeScrollbars="false">
+
+                  <LinearLayout
+                      android:id="@+id/optionsContainer"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical" />
+              </ScrollView>
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/item_option.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="46dp"
+              android:layout_marginTop="3dp"
+              android:layout_marginBottom="3dp"
+              android:background="@drawable/bg_channel_item"
+              android:clickable="true"
+              android:focusable="true"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:paddingStart="14dp"
+              android:paddingEnd="14dp">
+
+              <TextView
+                  android:id="@+id/tvOptionLabel"
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_weight="1"
+                  android:ellipsize="end"
+                  android:maxLines="1"
+                  android:textColor="#F3F4F6"
+                  android:textSize="15sp"
+                  android:textStyle="bold" />
+
+              <TextView
+                  android:id="@+id/tvOptionCheck"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="10dp"
+                  android:text="✓"
+                  android:textColor="#00E5FF"
+                  android:textSize="18sp"
+                  android:textStyle="bold"
+                  android:visibility="invisible" />
+          </LinearLayout>
           EOF
 
           cat << 'EOF' > app/src/main/res/layout/item_group.xml
@@ -2458,16 +3272,17 @@ jobs:
                   android:layout_height="76dp"
                   android:layout_gravity="bottom"
                   android:background="#EB06080C"
+                  android:clickable="true"
                   android:gravity="center_vertical"
                   android:orientation="horizontal"
-                  android:paddingStart="24dp"
-                  android:paddingEnd="24dp"
+                  android:paddingStart="14dp"
+                  android:paddingEnd="14dp"
                   android:visibility="gone">
 
                   <ImageView
                       android:id="@+id/ivIbLogo"
-                      android:layout_width="50dp"
-                      android:layout_height="50dp"
+                      android:layout_width="44dp"
+                      android:layout_height="44dp"
                       android:background="#12FFFFFF"
                       android:contentDescription="channel logo"
                       android:padding="4dp"
@@ -2477,19 +3292,20 @@ jobs:
                       android:id="@+id/tvIbName"
                       android:layout_width="0dp"
                       android:layout_height="wrap_content"
-                      android:layout_marginStart="14dp"
+                      android:layout_marginStart="10dp"
+                      android:layout_marginEnd="8dp"
                       android:layout_weight="1"
                       android:ellipsize="end"
                       android:maxLines="1"
                       android:text="کەناڵ"
                       android:textColor="#FFFFFF"
-                      android:textSize="22sp"
+                      android:textSize="18sp"
                       android:textStyle="bold" />
 
                   <LinearLayout
                       android:layout_width="wrap_content"
                       android:layout_height="wrap_content"
-                      android:layout_marginEnd="20dp"
+                      android:layout_marginEnd="10dp"
                       android:gravity="center"
                       android:orientation="vertical">
 
@@ -2498,7 +3314,7 @@ jobs:
                           android:layout_height="wrap_content"
                           android:text="Resolution"
                           android:textColor="#9CA3AF"
-                          android:textSize="11sp" />
+                          android:textSize="10sp" />
 
                       <TextView
                           android:id="@+id/tvIbRes"
@@ -2506,14 +3322,14 @@ jobs:
                           android:layout_height="wrap_content"
                           android:text="---"
                           android:textColor="#F3F4F6"
-                          android:textSize="14sp"
+                          android:textSize="12sp"
                           android:textStyle="bold" />
                   </LinearLayout>
 
                   <LinearLayout
                       android:layout_width="wrap_content"
                       android:layout_height="wrap_content"
-                      android:layout_marginEnd="20dp"
+                      android:layout_marginEnd="10dp"
                       android:gravity="center"
                       android:orientation="vertical">
 
@@ -2522,7 +3338,7 @@ jobs:
                           android:layout_height="wrap_content"
                           android:text="Codec"
                           android:textColor="#9CA3AF"
-                          android:textSize="11sp" />
+                          android:textSize="10sp" />
 
                       <TextView
                           android:id="@+id/tvIbCodec"
@@ -2530,21 +3346,69 @@ jobs:
                           android:layout_height="wrap_content"
                           android:text="---"
                           android:textColor="#F3F4F6"
-                          android:textSize="14sp"
+                          android:textSize="12sp"
                           android:textStyle="bold" />
                   </LinearLayout>
 
                   <Button
+                      android:id="@+id/btnQuality"
+                      android:layout_width="wrap_content"
+                      android:layout_height="36dp"
+                      android:layout_marginEnd="6dp"
+                      android:background="@drawable/bg_info_btn"
+                      android:focusable="true"
+                      android:minWidth="0dp"
+                      android:minimumWidth="0dp"
+                      android:nextFocusLeft="@+id/btnQuality"
+                      android:nextFocusRight="@+id/btnAudio"
+                      android:paddingStart="10dp"
+                      android:paddingEnd="10dp"
+                      android:singleLine="true"
+                      android:text="کوالیتی"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="12sp"
+                      android:textStyle="bold" />
+
+                  <Button
+                      android:id="@+id/btnAudio"
+                      android:layout_width="wrap_content"
+                      android:layout_height="36dp"
+                      android:layout_marginEnd="6dp"
+                      android:background="@drawable/bg_info_btn"
+                      android:ellipsize="end"
+                      android:focusable="true"
+                      android:maxWidth="130dp"
+                      android:minWidth="0dp"
+                      android:minimumWidth="0dp"
+                      android:nextFocusLeft="@+id/btnQuality"
+                      android:nextFocusRight="@+id/btnFit"
+                      android:paddingStart="10dp"
+                      android:paddingEnd="10dp"
+                      android:singleLine="true"
+                      android:text="♪ دەنگ"
+                      android:textAllCaps="false"
+                      android:textColor="#FFFFFF"
+                      android:textSize="12sp"
+                      android:textStyle="bold" />
+
+                  <Button
                       android:id="@+id/btnFit"
                       android:layout_width="wrap_content"
-                      android:layout_height="38dp"
+                      android:layout_height="36dp"
                       android:background="@drawable/bg_fit_btn"
                       android:focusable="true"
-                      android:paddingStart="16dp"
-                      android:paddingEnd="16dp"
+                      android:minWidth="0dp"
+                      android:minimumWidth="0dp"
+                      android:nextFocusLeft="@+id/btnAudio"
+                      android:nextFocusRight="@+id/btnFit"
+                      android:paddingStart="12dp"
+                      android:paddingEnd="12dp"
+                      android:singleLine="true"
                       android:text="FIT"
+                      android:textAllCaps="false"
                       android:textColor="#FFFFFF"
-                      android:textSize="13sp"
+                      android:textSize="12sp"
                       android:textStyle="bold" />
               </LinearLayout>
 
