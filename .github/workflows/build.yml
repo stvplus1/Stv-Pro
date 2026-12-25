@@ -99,6 +99,7 @@ jobs:
               implementation "androidx.media3:media3-exoplayer-dash:$media3_version"
               implementation "androidx.media3:media3-ui:$media3_version"
 
+              implementation 'org.videolan.android:libvlc-all:3.5.1'
               implementation 'com.squareup.okhttp3:okhttp:4.12.0'
               implementation 'com.github.bumptech.glide:glide:4.16.0'
           }
@@ -496,7 +497,6 @@ jobs:
           import android.content.Context;
           import android.graphics.Bitmap;
           import android.net.Uri;
-          import android.os.Build;
           import android.os.Handler;
           import android.os.Looper;
           import android.view.View;
@@ -976,6 +976,8 @@ jobs:
                   void onError(int errorCode, String reason);
                   void onVideoSize(int width, int height);
                   void onCodecInfo(String codecSummary);
+                  void onUnsupportedAudio(String audioCodec);
+                  void onAudioTrackReady();
               }
 
               private final Context context;
@@ -1066,8 +1068,10 @@ jobs:
                           String finalAudio;
                           if (!selectedAudio.isEmpty()) {
                               finalAudio = selectedAudio;
+                              callback.onAudioTrackReady();
                           } else if (!unsupportedAudio.isEmpty()) {
                               finalAudio = unsupportedAudio + " (!)";
+                              callback.onUnsupportedAudio(unsupportedAudio);
                           } else if (!unselectedAudio.isEmpty()) {
                               finalAudio = unselectedAudio + " (?)";
                           } else {
@@ -1240,6 +1244,10 @@ jobs:
                   return getResizeLabel();
               }
 
+              public int getResizeModeIndex() {
+                  return resizeModeIndex;
+              }
+
               public String getResizeLabel() {
                   return resizeModeIndex == 1 ? "FILL" : (resizeModeIndex == 2 ? "ZOOM" : "FIT");
               }
@@ -1259,6 +1267,174 @@ jobs:
                   if (player != null) {
                       player.release();
                       player = null;
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/player/VlcPlayerController.java
+          package com.stvplus.player.player;
+
+          import android.content.Context;
+          import android.net.Uri;
+          import android.os.Handler;
+          import android.os.Looper;
+          import com.stvplus.player.model.Channel;
+          import org.videolan.libvlc.LibVLC;
+          import org.videolan.libvlc.Media;
+          import org.videolan.libvlc.MediaPlayer;
+          import org.videolan.libvlc.util.VLCVideoLayout;
+          import java.util.ArrayList;
+          import java.util.Map;
+
+          public class VlcPlayerController {
+              private static final String DEFAULT_USER_AGENT = "And$MyTV";
+
+              public interface Callback {
+                  void onBuffering();
+                  void onReady();
+                  void onError(String reason);
+              }
+
+              private final Context context;
+              private final VLCVideoLayout videoLayout;
+              private final Callback callback;
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+              private LibVLC libVLC;
+              private MediaPlayer mediaPlayer;
+
+              public VlcPlayerController(Context context, VLCVideoLayout videoLayout, Callback callback) {
+                  this.context = context.getApplicationContext();
+                  this.videoLayout = videoLayout;
+                  this.callback = callback;
+              }
+
+              private boolean ensurePlayer() {
+                  if (mediaPlayer != null && libVLC != null) return true;
+                  try {
+                      ArrayList<String> options = new ArrayList<>();
+                      options.add("--network-caching=1500");
+                      options.add("--live-caching=1500");
+
+                      libVLC = new LibVLC(context, options);
+                      mediaPlayer = new MediaPlayer(libVLC);
+                      mediaPlayer.attachViews(videoLayout, null, false, false);
+                      mediaPlayer.setVolume(100);
+
+                      mediaPlayer.setEventListener(event -> {
+                          if (event.type == MediaPlayer.Event.Playing) {
+                              mainHandler.post(callback::onReady);
+                          } else if (event.type == MediaPlayer.Event.Buffering) {
+                              if (event.getBuffering() >= 100f) {
+                                  mainHandler.post(callback::onReady);
+                              }
+                          } else if (event.type == MediaPlayer.Event.EncounteredError) {
+                              mainHandler.post(() -> callback.onError("VLC_PLAYBACK_ERROR"));
+                          }
+                      });
+                      return true;
+                  } catch (Throwable t) {
+                      release();
+                      callback.onError("VLC_INIT_ERROR");
+                      return false;
+                  }
+              }
+
+              public void play(String streamUrl, Map<String, String> headers, String customUserAgent, Channel ch, int resizeModeIndex) {
+                  if (streamUrl == null || streamUrl.trim().isEmpty()) {
+                      callback.onError("INVALID_URL");
+                      return;
+                  }
+                  if (!ensurePlayer()) return;
+
+                  callback.onBuffering();
+
+                  try {
+                      mediaPlayer.stop();
+                  } catch (Exception ignored) { }
+
+                  try {
+                      Media media = new Media(libVLC, Uri.parse(streamUrl.trim()));
+                      media.setHWDecoderEnabled(true, false);
+                      media.addOption(":network-caching=1500");
+                      media.addOption(":live-caching=1500");
+
+                      String ua;
+                      if (ch != null && ch.userAgent != null && !ch.userAgent.trim().isEmpty()) {
+                          ua = ch.userAgent.trim();
+                      } else if (customUserAgent != null && !customUserAgent.trim().isEmpty()) {
+                          ua = customUserAgent.trim();
+                      } else {
+                          ua = DEFAULT_USER_AGENT;
+                      }
+                      media.addOption(":http-user-agent=" + ua);
+
+                      String referer = "";
+                      if (ch != null && ch.referer != null && !ch.referer.trim().isEmpty()) {
+                          referer = ch.referer.trim();
+                      } else if (headers != null) {
+                          for (Map.Entry<String, String> e : headers.entrySet()) {
+                              if (e.getKey() != null && e.getKey().equalsIgnoreCase("referer")
+                                      && e.getValue() != null && !e.getValue().trim().isEmpty()) {
+                                  referer = e.getValue().trim();
+                                  break;
+                              }
+                          }
+                      }
+                      if (!referer.isEmpty()) {
+                          media.addOption(":http-referrer=" + referer);
+                      }
+
+                      mediaPlayer.setMedia(media);
+                      media.release();
+
+                      applyResizeMode(resizeModeIndex);
+                      mediaPlayer.setVolume(100);
+                      mediaPlayer.play();
+                  } catch (Throwable t) {
+                      callback.onError("VLC_LOAD_ERROR");
+                  }
+              }
+
+              public void applyResizeMode(int resizeModeIndex) {
+                  if (mediaPlayer == null) return;
+                  try {
+                      if (resizeModeIndex == 1) {
+                          mediaPlayer.setVideoScale(MediaPlayer.ScaleType.SURFACE_FILL);
+                      } else if (resizeModeIndex == 2) {
+                          mediaPlayer.setVideoScale(MediaPlayer.ScaleType.SURFACE_FIT_SCREEN);
+                      } else {
+                          mediaPlayer.setVideoScale(MediaPlayer.ScaleType.SURFACE_BEST_FIT);
+                      }
+                  } catch (Exception ignored) { }
+              }
+
+              public void stop() {
+                  if (mediaPlayer != null) {
+                      try {
+                          mediaPlayer.stop();
+                          mediaPlayer.setMedia(null);
+                      } catch (Exception ignored) { }
+                  }
+              }
+
+              public void release() {
+                  mainHandler.removeCallbacksAndMessages(null);
+                  if (mediaPlayer != null) {
+                      try {
+                          mediaPlayer.setEventListener(null);
+                          mediaPlayer.stop();
+                          mediaPlayer.detachViews();
+                          mediaPlayer.release();
+                      } catch (Exception ignored) { }
+                      mediaPlayer = null;
+                  }
+                  if (libVLC != null) {
+                      try {
+                          libVLC.release();
+                      } catch (Exception ignored) { }
+                      libVLC = null;
                   }
               }
           }
@@ -1472,8 +1648,10 @@ jobs:
           import com.stvplus.player.model.Channel;
           import com.stvplus.player.player.PlayerController;
           import com.stvplus.player.player.StreamSniffer;
+          import com.stvplus.player.player.VlcPlayerController;
           import com.stvplus.player.ui.ChannelAdapter;
           import com.stvplus.player.ui.GroupAdapter;
+          import org.videolan.libvlc.util.VLCVideoLayout;
           import java.util.ArrayList;
           import java.util.LinkedHashMap;
           import java.util.List;
@@ -1486,8 +1664,11 @@ jobs:
               private StorageManager storage;
               private ChannelRepository repository;
               private PlayerController playerController;
+              private VlcPlayerController vlcController;
               private StreamSniffer streamSniffer;
 
+              private PlayerView playerView;
+              private VLCVideoLayout vlcVideoLayout;
               private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups;
               private TextView tvLoader, tvIbName, tvIbRes, tvIbCodec;
               private ImageView ivIbLogo;
@@ -1504,10 +1685,40 @@ jobs:
               private Channel currentChannel = null;
               private int currentPlayIndex = -1;
               private boolean sniffFallbackTried = false;
+              private boolean vlcFallbackTried = false;
+              private boolean vlcActive = false;
+              private String lastPlayedUrl = "";
+              private Map<String, String> lastPlayedHeaders = null;
+              private String lastPlayedUa = null;
+              private String lastVideoCodec = "";
+              private String pendingUnsupportedAudio = "";
 
               private final Handler uiHandler = new Handler(Looper.getMainLooper());
               private final Runnable hideInfoBarTask = () -> infoBar.setVisibility(View.GONE);
               private final Runnable hideMenuTask = () -> setMenuVisible(false, false);
+              private final Runnable switchToVlcTask = () -> {
+                  if (isFinishing() || isDestroyed()) return;
+                  if (currentChannel == null || vlcFallbackTried || vlcActive || currentChannel.hasClearKey()) return;
+                  if (lastPlayedUrl == null || lastPlayedUrl.trim().isEmpty()) return;
+
+                  vlcFallbackTried = true;
+                  vlcActive = true;
+                  playerController.stop();
+                  playerView.setVisibility(View.GONE);
+                  vlcVideoLayout.setVisibility(View.VISIBLE);
+
+                  String prefix = lastVideoCodec.isEmpty() ? "" : lastVideoCodec + "/";
+                  tvIbCodec.setText(prefix + pendingUnsupportedAudio + " [VLC]");
+                  tvLoader.setText("VLC: " + currentChannel.name + "...");
+
+                  vlcController.play(
+                          lastPlayedUrl,
+                          lastPlayedHeaders,
+                          lastPlayedUa,
+                          currentChannel,
+                          playerController.getResizeModeIndex()
+                  );
+              };
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -1528,6 +1739,8 @@ jobs:
               }
 
               private void bindViews() {
+                  playerView = findViewById(R.id.playerView);
+                  vlcVideoLayout = findViewById(R.id.vlcVideoLayout);
                   loaderBox = findViewById(R.id.loaderBox);
                   tvLoader = findViewById(R.id.tvLoader);
                   errorScreen = findViewById(R.id.errorScreen);
@@ -1548,27 +1761,29 @@ jobs:
               }
 
               private void setupPlayer() {
-                  PlayerView playerView = findViewById(R.id.playerView);
                   playerView.setOnClickListener(v ->
+                          setMenuVisible(menuOverlay.getVisibility() != View.VISIBLE, false));
+                  vlcVideoLayout.setOnClickListener(v ->
                           setMenuVisible(menuOverlay.getVisibility() != View.VISIBLE, false));
 
                   playerController = new PlayerController(this, playerView, new PlayerController.Callback() {
                       @Override
                       public void onBuffering() {
+                          if (vlcActive || isFinishing() || isDestroyed()) return;
                           errorScreen.setVisibility(View.GONE);
                           loaderBox.setVisibility(View.VISIBLE);
                       }
 
                       @Override
                       public void onReady() {
-                          if (isFinishing() || isDestroyed()) return;
+                          if (vlcActive || isFinishing() || isDestroyed()) return;
                           loaderBox.setVisibility(View.GONE);
                           errorScreen.setVisibility(View.GONE);
                       }
 
                       @Override
                       public void onError(int errorCode, String reason) {
-                          if (isFinishing() || isDestroyed()) return;
+                          if (vlcActive || isFinishing() || isDestroyed()) return;
                           if (currentChannel != null
                                   && !sniffFallbackTried
                                   && !currentChannel.isSniff()
@@ -1584,12 +1799,57 @@ jobs:
 
                       @Override
                       public void onVideoSize(int width, int height) {
+                          if (vlcActive || isFinishing() || isDestroyed()) return;
                           tvIbRes.setText(width + " × " + height);
                       }
 
                       @Override
                       public void onCodecInfo(String codecSummary) {
+                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          int slash = codecSummary.indexOf('/');
+                          if (slash > 0) {
+                              lastVideoCodec = codecSummary.substring(0, slash);
+                          }
                           tvIbCodec.setText(codecSummary);
+                      }
+
+                      @Override
+                      public void onUnsupportedAudio(String audioCodec) {
+                          if (vlcActive || vlcFallbackTried || isFinishing() || isDestroyed()) return;
+                          if (currentChannel == null || currentChannel.hasClearKey()) return;
+                          pendingUnsupportedAudio = audioCodec;
+                          uiHandler.removeCallbacks(switchToVlcTask);
+                          uiHandler.postDelayed(switchToVlcTask, 500L);
+                      }
+
+                      @Override
+                      public void onAudioTrackReady() {
+                          if (vlcActive) return;
+                          uiHandler.removeCallbacks(switchToVlcTask);
+                      }
+                  });
+
+                  vlcController = new VlcPlayerController(this, vlcVideoLayout, new VlcPlayerController.Callback() {
+                      @Override
+                      public void onBuffering() {
+                          if (!vlcActive || isFinishing() || isDestroyed()) return;
+                          errorScreen.setVisibility(View.GONE);
+                          loaderBox.setVisibility(View.VISIBLE);
+                      }
+
+                      @Override
+                      public void onReady() {
+                          if (!vlcActive || isFinishing() || isDestroyed()) return;
+                          loaderBox.setVisibility(View.GONE);
+                          errorScreen.setVisibility(View.GONE);
+                      }
+
+                      @Override
+                      public void onError(String reason) {
+                          if (!vlcActive || isFinishing() || isDestroyed()) return;
+                          loaderBox.setVisibility(View.GONE);
+                          errorScreen.setVisibility(View.VISIBLE);
+                          Toast.makeText(MainActivity.this, "کەناڵ کار ناکەت: " + reason, Toast.LENGTH_SHORT).show();
                       }
                   });
               }
@@ -1633,6 +1893,9 @@ jobs:
               private void setupListeners() {
                   btnFit.setOnClickListener(v -> {
                       String label = playerController.cycleResizeMode();
+                      if (vlcActive) {
+                          vlcController.applyResizeMode(playerController.getResizeModeIndex());
+                      }
                       btnFit.setText(label);
                       showInfoBarTemp();
                   });
@@ -1752,10 +2015,22 @@ jobs:
                   currentChannel = ch;
                   currentPlayIndex = index;
                   sniffFallbackTried = false;
+                  vlcFallbackTried = false;
+                  vlcActive = false;
+                  lastPlayedUrl = ch.url;
+                  lastPlayedHeaders = null;
+                  lastPlayedUa = null;
+                  lastVideoCodec = "";
+                  pendingUnsupportedAudio = "";
                   storage.setLastChannelId(ch.id);
 
+                  uiHandler.removeCallbacks(switchToVlcTask);
                   streamSniffer.cancel();
+                  vlcController.stop();
                   playerController.stop();
+
+                  vlcVideoLayout.setVisibility(View.GONE);
+                  playerView.setVisibility(View.VISIBLE);
 
                   tvLoader.setText("لۆدینگ " + ch.name + "...");
                   tvIbName.setText(ch.name);
@@ -1789,6 +2064,9 @@ jobs:
                       @Override
                       public void onFound(StreamSniffer.SniffResult result) {
                           if (isFinishing() || isDestroyed() || currentChannel != ch) return;
+                          lastPlayedUrl = result.url;
+                          lastPlayedHeaders = result.headers;
+                          lastPlayedUa = result.userAgent;
                           tvLoader.setText("لۆدینگ " + ch.name + "...");
                           playerController.playWithHeaders(ch, result.url, result.headers, result.userAgent);
                       }
@@ -1895,7 +2173,10 @@ jobs:
               protected void onStart() {
                   super.onStart();
                   if (currentChannel != null) {
-                      if (currentChannel.isSniff()) {
+                      if (vlcActive && lastPlayedUrl != null && !lastPlayedUrl.trim().isEmpty()) {
+                          vlcController.play(lastPlayedUrl, lastPlayedHeaders, lastPlayedUa,
+                                  currentChannel, playerController.getResizeModeIndex());
+                      } else if (currentChannel.isSniff()) {
                           startSniffAndPlay(currentChannel);
                       } else {
                           playerController.play(currentChannel);
@@ -1906,8 +2187,10 @@ jobs:
               @Override
               protected void onStop() {
                   super.onStop();
+                  uiHandler.removeCallbacks(switchToVlcTask);
                   streamSniffer.cancel();
                   playerController.release();
+                  vlcController.release();
               }
 
               @Override
@@ -1917,6 +2200,7 @@ jobs:
                   streamSniffer.cancel();
                   uiHandler.removeCallbacksAndMessages(null);
                   playerController.release();
+                  vlcController.release();
               }
           }
           EOF
@@ -2101,6 +2385,12 @@ jobs:
                   android:layout_height="match_parent"
                   app:surface_type="surface_view"
                   app:use_controller="false"></androidx.media3.ui.PlayerView>
+
+              <org.videolan.libvlc.util.VLCVideoLayout
+                  android:id="@+id/vlcVideoLayout"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:visibility="gone" />
 
               <LinearLayout
                   android:id="@+id/loaderBox"
