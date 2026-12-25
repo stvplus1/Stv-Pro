@@ -7932,6 +7932,103 @@ jobs:
           PY
 
 
+      - name: Patch VodPlayerActivity HTTP error & subtitle fallback
+        run: |
+          python3 - << 'PY'
+          import re, sys
+
+          path = "app/src/main/java/com/stvplus/player/VodPlayerActivity.java"
+          s = open(path, "r", encoding="utf-8").read()
+
+          if "retriedNoSubs" in s:
+              print("SKIP: VodPlayerActivity already patched")
+              sys.exit(0)
+
+          imp = "import androidx.media3.datasource.DefaultHttpDataSource;"
+          if imp not in s:
+              sys.exit("ERROR: DefaultHttpDataSource import not found")
+          if "import androidx.media3.datasource.HttpDataSource;" not in s:
+              s = s.replace(imp, imp + "\nimport androidx.media3.datasource.HttpDataSource;", 1)
+
+          fld = "private boolean resumeApplied = false;"
+          if fld not in s:
+              sys.exit("ERROR: resumeApplied field not found")
+          s = s.replace(
+              fld,
+              fld + "\n    private boolean retriedNoSubs = false;\n    private boolean skipSubsOnce = false;",
+              1,
+          )
+
+          s, n1 = re.subn(
+              r"(releasePlayer\(\);\s*)resumeApplied = false;",
+              lambda m: m.group(1)
+              + "resumeApplied = false;\n        if (!skipSubsOnce) retriedNoSubs = false;\n        boolean useSubs = !isSeries && !skipSubsOnce;\n        skipSubsOnce = false;",
+              s,
+              count=1,
+          )
+          if n1 == 0:
+              sys.exit("ERROR: initAndPlay anchor not found")
+
+          s, n2 = re.subn(
+              r"(List<MediaItem\.SubtitleConfiguration>\s+subConfigs\s*=\s*new ArrayList<>\(\);\s*)if\s*\(!isSeries\)\s*\{",
+              lambda m: m.group(1) + "if (useSubs) {",
+              s,
+              count=1,
+          )
+          if n2 == 0:
+              sys.exit("ERROR: subtitle block anchor not found")
+
+          pat_err = r"@Override\s*public void onPlayerError\(@NonNull PlaybackException error\)\s*\{.*?\n\s*showControls\(true\);\s*\}"
+          repl_err = r'''@Override
+                    public void onPlayerError(@NonNull PlaybackException error) {
+                        progressBar.setVisibility(View.GONE);
+                        String detail = error.getErrorCodeName();
+                        String failingUrl = "";
+                        Throwable cause = error.getCause();
+                        while (cause != null) {
+                            if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                                HttpDataSource.InvalidResponseCodeException hre =
+                                        (HttpDataSource.InvalidResponseCodeException) cause;
+                                detail = "HTTP " + hre.responseCode;
+                                if (hre.dataSpec != null && hre.dataSpec.uri != null) {
+                                    failingUrl = hre.dataSpec.uri.toString();
+                                }
+                                break;
+                            }
+                            cause = cause.getCause();
+                        }
+                        String lowUrl = failingUrl.toLowerCase(Locale.ROOT);
+                        boolean isSubErr = lowUrl.contains(".srt") || lowUrl.contains(".vtt");
+                        if (!isSeries && !retriedNoSubs && !subUrls.isEmpty()
+                                && (isSubErr
+                                || error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                                || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+                            retriedNoSubs = true;
+                            skipSubsOnce = true;
+                            String msg = isSubErr
+                                    ? ("ئاریشە د ژێرنڤیسێ دا (" + detail + ") — پەخش بێی ژێرنڤیس")
+                                    : ("دوبارە تاقیکرن بێی ژێرنڤیس (" + detail + ")");
+                            Toast.makeText(VodPlayerActivity.this, msg, Toast.LENGTH_SHORT).show();
+                            handler.post(() -> {
+                                if (!isFinishing() && !isDestroyed()) initAndPlay();
+                            });
+                            return;
+                        }
+                        String shortUrl = failingUrl.length() > 68
+                                ? (failingUrl.substring(0, 68) + "...") : failingUrl;
+                        String fullMsg = "خەلەتی: " + detail + (shortUrl.isEmpty() ? "" : ("\n" + shortUrl));
+                        Toast.makeText(VodPlayerActivity.this, fullMsg, Toast.LENGTH_LONG).show();
+                        showControls(true);
+                    }'''
+
+          s, n3 = re.subn(pat_err, lambda m: repl_err, s, count=1, flags=re.S)
+          if n3 == 0:
+              sys.exit("ERROR: onPlayerError block not found")
+
+          open(path, "w", encoding="utf-8").write(s)
+          print("OK: VodPlayerActivity.java patched")
+          PY
 
 
           
