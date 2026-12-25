@@ -127,9 +127,10 @@ jobs:
 
                   <activity
                       android:name=".MainActivity"
-                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
                       android:exported="true"
-                      android:screenOrientation="sensorLandscape">
+                      android:screenOrientation="sensorLandscape"
+                      android:supportsPictureInPicture="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
@@ -248,9 +249,11 @@ jobs:
               private static final String KEY_DELETED_PREFIX = "deleted_ids_";
               private static final String KEY_LOCKED_PREFIX = "locked_ids_";
               private static final String KEY_ORDER_PREFIX = "custom_order_";
+              private static final String KEY_HISTORY_PREFIX = "watch_history_";
               private static final String KEY_EDIT_NAME_PREFIX = "edit_name_";
               private static final String KEY_EDIT_URL_PREFIX = "edit_url_";
               private static final String KEY_PIN = "lock_pin_code";
+              private static final int MAX_HISTORY = 15;
 
               private final SharedPreferences prefs;
 
@@ -326,6 +329,39 @@ jobs:
 
               public boolean isFavorite(int channelId) {
                   return prefs.getStringSet(KEY_FAVS, new HashSet<>()).contains(String.valueOf(channelId));
+              }
+
+              public List<Integer> getHistory(String source) {
+                  List<Integer> list = new ArrayList<>();
+                  String raw = prefs.getString(KEY_HISTORY_PREFIX + source, "");
+                  if (raw == null || raw.trim().isEmpty()) return list;
+                  String[] parts = raw.split(",");
+                  for (String p : parts) {
+                      try {
+                          int id = Integer.parseInt(p.trim());
+                          if (!list.contains(id)) list.add(id);
+                      } catch (NumberFormatException ignored) { }
+                  }
+                  return list;
+              }
+
+              public void addHistory(String source, int channelId) {
+                  List<Integer> list = getHistory(source);
+                  list.remove(Integer.valueOf(channelId));
+                  list.add(0, channelId);
+                  while (list.size() > MAX_HISTORY) {
+                      list.remove(list.size() - 1);
+                  }
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < list.size(); i++) {
+                      if (i > 0) sb.append(",");
+                      sb.append(list.get(i));
+                  }
+                  prefs.edit().putString(KEY_HISTORY_PREFIX + source, sb.toString()).apply();
+              }
+
+              public void clearHistory(String source) {
+                  prefs.edit().remove(KEY_HISTORY_PREFIX + source).apply();
               }
 
               public Set<String> getDeletedIds(String source) {
@@ -2083,11 +2119,96 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/HistoryAdapter.java
+          package com.stvplus.player.ui;
 
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.ImageView;
+          import android.widget.TextView;
+          import androidx.annotation.NonNull;
+          import androidx.recyclerview.widget.RecyclerView;
+          import com.bumptech.glide.Glide;
+          import com.bumptech.glide.load.engine.DiskCacheStrategy;
+          import com.stvplus.player.R;
+          import com.stvplus.player.model.Channel;
+          import java.util.ArrayList;
+          import java.util.List;
 
+          public class HistoryAdapter extends RecyclerView.Adapter<HistoryAdapter.VH> {
+              public interface OnHistoryClick {
+                  void onSelect(Channel channel);
+              }
 
+              private final List<Channel> items = new ArrayList<>();
+              private final OnHistoryClick listener;
 
-                    cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/ChannelAdapter.java
+              public HistoryAdapter(OnHistoryClick listener) {
+                  this.listener = listener;
+              }
+
+              public void submitList(List<Channel> list) {
+                  this.items.clear();
+                  this.items.addAll(list);
+                  notifyDataSetChanged();
+              }
+
+              @NonNull
+              @Override
+              public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                  View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_history, parent, false);
+                  return new VH(v);
+              }
+
+              @Override
+              public void onBindViewHolder(@NonNull VH h, int pos) {
+                  Channel ch = items.get(pos);
+                  h.tvTitle.setText((pos + 1) + ". " + ch.name);
+                  h.tvGroup.setText(ch.group == null ? "" : ch.group);
+
+                  if (ch.logo != null && !ch.logo.trim().isEmpty()) {
+                      Glide.with(h.itemView.getContext())
+                              .load(ch.logo)
+                              .override(96, 96)
+                              .centerInside()
+                              .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                              .placeholder(android.R.drawable.ic_media_play)
+                              .error(android.R.drawable.ic_media_play)
+                              .into(h.ivLogo);
+                  } else {
+                      Glide.with(h.itemView.getContext()).clear(h.ivLogo);
+                      h.ivLogo.setImageResource(android.R.drawable.ic_media_play);
+                  }
+
+                  h.itemView.setOnClickListener(v -> {
+                      int ap = h.getBindingAdapterPosition();
+                      if (ap != RecyclerView.NO_POSITION) {
+                          listener.onSelect(items.get(ap));
+                      }
+                  });
+              }
+
+              @Override
+              public int getItemCount() {
+                  return items.size();
+              }
+
+              static class VH extends RecyclerView.ViewHolder {
+                  ImageView ivLogo;
+                  TextView tvTitle, tvGroup;
+
+                  VH(@NonNull View v) {
+                      super(v);
+                      ivLogo = v.findViewById(R.id.ivHistLogo);
+                      tvTitle = v.findViewById(R.id.tvHistTitle);
+                      tvGroup = v.findViewById(R.id.tvHistGroup);
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/ui/ChannelAdapter.java
           package com.stvplus.player.ui;
 
           import android.view.LayoutInflater;
@@ -2403,10 +2524,664 @@ jobs:
           }
           EOF
 
+
+
+
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/player/MultiViewManager.java
+          package com.stvplus.player.player;
+
+          import android.content.Context;
+          import android.net.Uri;
+          import android.util.Base64;
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.ProgressBar;
+          import android.widget.TextView;
+          import androidx.annotation.NonNull;
+          import androidx.annotation.OptIn;
+          import androidx.media3.common.AudioAttributes;
+          import androidx.media3.common.C;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.MimeTypes;
+          import androidx.media3.common.PlaybackException;
+          import androidx.media3.common.Player;
+          import androidx.media3.common.util.UnstableApi;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.DefaultLoadControl;
+          import androidx.media3.exoplayer.DefaultRenderersFactory;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.dash.DashMediaSource;
+          import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
+          import androidx.media3.exoplayer.drm.DrmSessionManager;
+          import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
+          import androidx.media3.exoplayer.drm.LocalMediaDrmCallback;
+          import androidx.media3.exoplayer.hls.HlsMediaSource;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.exoplayer.source.MediaSource;
+          import androidx.media3.ui.AspectRatioFrameLayout;
+          import androidx.media3.ui.PlayerView;
+          import com.stvplus.player.R;
+          import com.stvplus.player.model.Channel;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+
+          @OptIn(markerClass = UnstableApi.class)
+          public class MultiViewManager {
+              public static final int MAX_SCREENS = 4;
+              private static final String DEFAULT_USER_AGENT = "And$MyTV";
+
+              public interface Listener {
+                  void onSlotClicked(int index);
+                  void onActiveChanged(int index, Channel channel);
+                  void onScreenCountChanged(int count);
+              }
+
+              private static class Slot {
+                  Channel channel;
+                  String url;
+                  Map<String, String> headers;
+                  String userAgent;
+                  boolean paused = false;
+
+                  View rootView;
+                  PlayerView playerView;
+                  ProgressBar progress;
+                  ImageView ivSpeaker;
+                  TextView tvName;
+                  View pauseOverlay;
+                  TextView tvError;
+                  ExoPlayer player;
+              }
+
+              private final Context context;
+              private final FrameLayout container;
+              private final TextView hintView;
+              private final Listener listener;
+              private final List<Slot> slots = new ArrayList<>();
+
+              private boolean active = false;
+              private int activeIndex = 0;
+              private int enlargedIndex = -1;
+              private boolean playersReleasedForStop = false;
+
+              public MultiViewManager(Context context, FrameLayout container, TextView hintView, Listener listener) {
+                  this.context = context.getApplicationContext();
+                  this.container = container;
+                  this.hintView = hintView;
+                  this.listener = listener;
+
+                  container.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                      if (active && ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop))) {
+                          layoutSlots();
+                      }
+                  });
+              }
+
+              public boolean isActive() {
+                  return active;
+              }
+
+              public int getScreenCount() {
+                  return slots.size();
+              }
+
+              public int getActiveIndex() {
+                  return activeIndex;
+              }
+
+              public boolean isEnlarged() {
+                  return enlargedIndex >= 0 && enlargedIndex < slots.size();
+              }
+
+              public boolean isActivePaused() {
+                  if (activeIndex < 0 || activeIndex >= slots.size()) return false;
+                  return slots.get(activeIndex).paused;
+              }
+
+              public Channel getActiveChannel() {
+                  if (activeIndex < 0 || activeIndex >= slots.size()) return null;
+                  return slots.get(activeIndex).channel;
+              }
+
+              public void startWith(Channel initialChannel, String url, Map<String, String> headers, String ua) {
+                  releaseAllInternal();
+                  active = true;
+                  activeIndex = 0;
+                  enlargedIndex = -1;
+                  playersReleasedForStop = false;
+                  addScreen(initialChannel, url, headers, ua);
+              }
+
+              public boolean addScreen(Channel ch, String url, Map<String, String> headers, String ua) {
+                  if (ch == null || slots.size() >= MAX_SCREENS) return false;
+                  Slot slot = createSlot(ch, url, headers, ua);
+                  slots.add(slot);
+                  container.addView(slot.rootView);
+                  activeIndex = slots.size() - 1;
+                  if (slots.size() < 2) enlargedIndex = -1;
+                  playersReleasedForStop = false;
+
+                  prepareSlotPlayer(slot);
+                  updateVisualStates();
+                  layoutSlots();
+                  notifyCountAndActive();
+                  return true;
+              }
+
+              public void replaceActiveScreen(Channel ch, String url, Map<String, String> headers, String ua) {
+                  if (ch == null || slots.isEmpty()) return;
+                  Slot slot = slots.get(activeIndex);
+                  slot.channel = ch;
+                  slot.url = (url != null && !url.trim().isEmpty()) ? url.trim() : ch.url;
+                  slot.headers = headers == null ? null : new HashMap<>(headers);
+                  slot.userAgent = ua;
+                  slot.paused = false;
+                  slot.tvName.setText(ch.name);
+                  slot.pauseOverlay.setVisibility(View.GONE);
+                  slot.tvError.setVisibility(View.GONE);
+                  slot.progress.setVisibility(View.VISIBLE);
+
+                  playersReleasedForStop = false;
+                  prepareSlotPlayer(slot);
+                  updateVisualStates();
+                  if (listener != null) {
+                      listener.onActiveChanged(activeIndex, slot.channel);
+                  }
+              }
+
+              public int removeActiveScreen() {
+                  if (slots.isEmpty()) return 0;
+                  Slot removed = slots.remove(activeIndex);
+                  releaseSlotPlayer(removed);
+                  container.removeView(removed.rootView);
+
+                  if (enlargedIndex == activeIndex) {
+                      enlargedIndex = -1;
+                  } else if (enlargedIndex > activeIndex) {
+                      enlargedIndex--;
+                  }
+                  if (slots.size() < 2) {
+                      enlargedIndex = -1;
+                  }
+
+                  if (slots.isEmpty()) {
+                      active = false;
+                      activeIndex = 0;
+                      if (hintView != null) hintView.setVisibility(View.GONE);
+                      if (listener != null) listener.onScreenCountChanged(0);
+                      return 0;
+                  }
+
+                  if (activeIndex >= slots.size()) {
+                      activeIndex = slots.size() - 1;
+                  }
+                  updateVisualStates();
+                  layoutSlots();
+                  notifyCountAndActive();
+                  return slots.size();
+              }
+
+              public void togglePauseActive() {
+                  if (activeIndex < 0 || activeIndex >= slots.size()) return;
+                  Slot slot = slots.get(activeIndex);
+                  slot.paused = !slot.paused;
+                  if (slot.player != null) {
+                      slot.player.setPlayWhenReady(!slot.paused);
+                  }
+                  slot.pauseOverlay.setVisibility(slot.paused ? View.VISIBLE : View.GONE);
+              }
+
+              public void toggleEnlargeActive() {
+                  if (slots.size() < 2) return;
+                  if (enlargedIndex == activeIndex) {
+                      enlargedIndex = -1;
+                  } else {
+                      enlargedIndex = activeIndex;
+                  }
+                  layoutSlots();
+              }
+
+              public void setActiveIndex(int index) {
+                  if (index < 0 || index >= slots.size() || index == activeIndex) return;
+                  activeIndex = index;
+                  updateVisualStates();
+                  if (listener != null) {
+                      listener.onActiveChanged(activeIndex, slots.get(activeIndex).channel);
+                  }
+              }
+
+              public void moveSelection(int dx, int dy) {
+                  int n = slots.size();
+                  if (n <= 1) return;
+                  int next = activeIndex;
+
+                  if (isEnlarged()) {
+                      List<Integer> others = new ArrayList<>();
+                      for (int i = 0; i < n; i++) {
+                          if (i != enlargedIndex) others.add(i);
+                      }
+                      if (activeIndex == enlargedIndex) {
+                          if (dx > 0 && !others.isEmpty()) next = others.get(0);
+                      } else {
+                          int pos = others.indexOf(activeIndex);
+                          if (dx < 0) {
+                              next = enlargedIndex;
+                          } else if (dy < 0 && pos > 0) {
+                              next = others.get(pos - 1);
+                          } else if (dy > 0 && pos >= 0 && pos < others.size() - 1) {
+                              next = others.get(pos + 1);
+                          }
+                      }
+                  } else if (n == 2) {
+                      if (dx < 0) next = 0;
+                      else if (dx > 0) next = 1;
+                  } else if (n == 3) {
+                      if (activeIndex == 0) {
+                          if (dx > 0) next = 1;
+                          else if (dy > 0) next = 2;
+                      } else if (activeIndex == 1) {
+                          if (dx < 0) next = 0;
+                          else if (dy > 0) next = 2;
+                      } else {
+                          if (dy < 0) next = 0;
+                      }
+                  } else {
+                      int row = activeIndex / 2;
+                      int col = activeIndex % 2;
+                      if (dx < 0 && col == 1) col = 0;
+                      else if (dx > 0 && col == 0) col = 1;
+                      if (dy < 0 && row == 1) row = 0;
+                      else if (dy > 0 && row == 0) row = 1;
+                      next = row * 2 + col;
+                  }
+
+                  setActiveIndex(next);
+              }
+
+              public void releaseForStop() {
+                  if (!active || playersReleasedForStop) return;
+                  playersReleasedForStop = true;
+                  for (Slot s : slots) {
+                      releaseSlotPlayer(s);
+                  }
+              }
+
+              public void resumeAfterStart() {
+                  if (!active || !playersReleasedForStop) return;
+                  playersReleasedForStop = false;
+                  for (Slot s : slots) {
+                      prepareSlotPlayer(s);
+                  }
+                  updateVisualStates();
+              }
+
+              public void exit() {
+                  active = false;
+                  enlargedIndex = -1;
+                  activeIndex = 0;
+                  playersReleasedForStop = false;
+                  releaseAllInternal();
+                  if (hintView != null) hintView.setVisibility(View.GONE);
+              }
+
+              private void releaseAllInternal() {
+                  for (Slot s : slots) {
+                      releaseSlotPlayer(s);
+                  }
+                  slots.clear();
+                  container.removeAllViews();
+              }
+
+              private void notifyCountAndActive() {
+                  if (listener != null) {
+                      listener.onScreenCountChanged(slots.size());
+                      if (!slots.isEmpty() && activeIndex >= 0 && activeIndex < slots.size()) {
+                          listener.onActiveChanged(activeIndex, slots.get(activeIndex).channel);
+                      }
+                  }
+              }
+
+              private Slot createSlot(Channel ch, String url, Map<String, String> headers, String ua) {
+                  Slot slot = new Slot();
+                  slot.channel = ch;
+                  slot.url = (url != null && !url.trim().isEmpty()) ? url.trim() : ch.url;
+                  slot.headers = headers == null ? null : new HashMap<>(headers);
+                  slot.userAgent = ua;
+
+                  View root = LayoutInflater.from(container.getContext()).inflate(R.layout.item_mv_slot, container, false);
+                  slot.rootView = root;
+                  slot.playerView = root.findViewById(R.id.mvPlayerView);
+                  slot.progress = root.findViewById(R.id.mvProgress);
+                  slot.ivSpeaker = root.findViewById(R.id.mvSpeakerIcon);
+                  slot.tvName = root.findViewById(R.id.mvChannelName);
+                  slot.pauseOverlay = root.findViewById(R.id.mvPauseOverlay);
+                  slot.tvError = root.findViewById(R.id.mvErrorText);
+
+                  slot.tvName.setText(ch.name);
+                  slot.playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
+
+                  root.setOnClickListener(v -> {
+                      int idx = slots.indexOf(slot);
+                      if (idx < 0) return;
+                      if (idx != activeIndex) {
+                          setActiveIndex(idx);
+                      } else if (listener != null) {
+                          listener.onSlotClicked(idx);
+                      }
+                  });
+
+                  return slot;
+              }
+
+              private void prepareSlotPlayer(Slot slot) {
+                  releaseSlotPlayer(slot);
+                  if (slot.channel == null || slot.url == null || slot.url.trim().isEmpty()) {
+                      slot.progress.setVisibility(View.GONE);
+                      slot.tvError.setVisibility(View.VISIBLE);
+                      return;
+                  }
+
+                  slot.progress.setVisibility(View.VISIBLE);
+                  slot.tvError.setVisibility(View.GONE);
+
+                  DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                          .setBufferDurationsMs(4_000, 12_000, 500, 1_200)
+                          .setBackBuffer(0, false)
+                          .setPrioritizeTimeOverSizeThresholds(true)
+                          .build();
+
+                  DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(context)
+                          .setEnableDecoderFallback(true)
+                          .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+
+                  AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                          .setUsage(C.USAGE_MEDIA)
+                          .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                          .build();
+
+                  ExoPlayer player = new ExoPlayer.Builder(context, renderersFactory)
+                          .setLoadControl(loadControl)
+                          .setAudioAttributes(audioAttributes, false)
+                          .build();
+
+                  slot.player = player;
+                  slot.playerView.setPlayer(player);
+
+                  int idx = slots.indexOf(slot);
+                  player.setVolume(idx == activeIndex ? 1.0f : 0.0f);
+
+                  player.addListener(new Player.Listener() {
+                      @Override
+                      public void onPlaybackStateChanged(int state) {
+                          if (slot.player != player) return;
+                          if (state == Player.STATE_BUFFERING) {
+                              slot.progress.setVisibility(View.VISIBLE);
+                          } else if (state == Player.STATE_READY) {
+                              slot.progress.setVisibility(View.GONE);
+                              slot.tvError.setVisibility(View.GONE);
+                          }
+                      }
+
+                      @Override
+                      public void onRenderedFirstFrame() {
+                          if (slot.player != player) return;
+                          slot.progress.setVisibility(View.GONE);
+                          slot.tvError.setVisibility(View.GONE);
+                      }
+
+                      @Override
+                      public void onPlayerError(@NonNull PlaybackException error) {
+                          if (slot.player != player) return;
+                          slot.progress.setVisibility(View.GONE);
+                          slot.tvError.setVisibility(View.VISIBLE);
+                      }
+                  });
+
+                  Map<String, String> headers = new HashMap<>();
+                  if (slot.headers != null) headers.putAll(slot.headers);
+                  if (slot.channel.referer != null && !slot.channel.referer.trim().isEmpty()) {
+                      headers.put("Referer", slot.channel.referer.trim());
+                  }
+
+                  String ua;
+                  if (slot.channel.userAgent != null && !slot.channel.userAgent.trim().isEmpty()) {
+                      ua = slot.channel.userAgent.trim();
+                  } else if (slot.userAgent != null && !slot.userAgent.trim().isEmpty()) {
+                      ua = slot.userAgent.trim();
+                  } else {
+                      ua = DEFAULT_USER_AGENT;
+                  }
+
+                  DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                          .setUserAgent(ua)
+                          .setDefaultRequestProperties(headers)
+                          .setAllowCrossProtocolRedirects(true)
+                          .setConnectTimeoutMs(8_000)
+                          .setReadTimeoutMs(10_000);
+
+                  DrmSessionManager drmManager = null;
+                  if (slot.channel.hasClearKey()) {
+                      drmManager = buildClearKeyManager(slot.channel.drmKeyId, slot.channel.drmKey);
+                  }
+
+                  String streamUrl = slot.url.trim();
+                  String lowerUrl = streamUrl.toLowerCase(Locale.ROOT);
+                  String type = slot.channel.type == null ? "" : slot.channel.type.trim().toLowerCase(Locale.ROOT);
+
+                  boolean isDash = type.equals("dash") || type.equals("shaka")
+                          || lowerUrl.contains(".mpd") || (slot.channel.hasClearKey() && !lowerUrl.contains(".m3u8"));
+                  boolean isHls = type.equals("hls") || lowerUrl.contains(".m3u8")
+                          || lowerUrl.contains("format=m3u8") || lowerUrl.contains("mpegurl");
+
+                  MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(streamUrl));
+                  MediaSource mediaSource;
+                  final DrmSessionManager finalDrm = drmManager;
+
+                  if (isDash) {
+                      itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD);
+                      DashMediaSource.Factory factory = new DashMediaSource.Factory(httpFactory);
+                      if (finalDrm != null) factory.setDrmSessionManagerProvider(item -> finalDrm);
+                      mediaSource = factory.createMediaSource(itemBuilder.build());
+                  } else if (isHls) {
+                      itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
+                      HlsMediaSource.Factory factory = new HlsMediaSource.Factory(httpFactory)
+                              .setAllowChunklessPreparation(true);
+                      if (finalDrm != null) factory.setDrmSessionManagerProvider(item -> finalDrm);
+                      mediaSource = factory.createMediaSource(itemBuilder.build());
+                  } else {
+                      DefaultMediaSourceFactory factory = new DefaultMediaSourceFactory(httpFactory);
+                      if (finalDrm != null) factory.setDrmSessionManagerProvider(item -> finalDrm);
+                      mediaSource = factory.createMediaSource(itemBuilder.build());
+                  }
+
+                  player.setMediaSource(mediaSource, true);
+                  player.prepare();
+                  player.setPlayWhenReady(!slot.paused);
+                  slot.pauseOverlay.setVisibility(slot.paused ? View.VISIBLE : View.GONE);
+              }
+
+              private void releaseSlotPlayer(Slot slot) {
+                  if (slot.playerView != null) {
+                      slot.playerView.setPlayer(null);
+                  }
+                  if (slot.player != null) {
+                      try {
+                          slot.player.release();
+                      } catch (Exception ignored) { }
+                      slot.player = null;
+                  }
+              }
+
+              private void updateVisualStates() {
+                  for (int i = 0; i < slots.size(); i++) {
+                      Slot s = slots.get(i);
+                      boolean isAct = (i == activeIndex);
+                      s.rootView.setActivated(isAct);
+                      if (s.player != null) {
+                          s.player.setVolume(isAct ? 1.0f : 0.0f);
+                      }
+                      s.ivSpeaker.setImageResource(isAct ? R.drawable.ic_volume_on : R.drawable.ic_volume_off);
+                      s.ivSpeaker.setAlpha(isAct ? 1.0f : 0.55f);
+                  }
+              }
+
+              private void layoutSlots() {
+                  int W = container.getWidth();
+                  int H = container.getHeight();
+                  if (W <= 0 || H <= 0) {
+                      container.post(this::layoutSlots);
+                      return;
+                  }
+
+                  int n = slots.size();
+                  if (n == 0) {
+                      if (hintView != null) hintView.setVisibility(View.GONE);
+                      return;
+                  }
+
+                  int pad = dp(10);
+                  int gap = dp(8);
+                  int availW = Math.max(100, W - 2 * pad);
+                  int availH = Math.max(100, H - 2 * pad);
+
+                  if (n == 1) {
+                      int hintSpace = dp(48);
+                      int sw = Math.round(availW * 0.68f);
+                      int sh = Math.round((availH - hintSpace) * 0.80f);
+                      int left = pad + (availW - sw) / 2;
+                      int top = pad + (availH - hintSpace - sh) / 2;
+                      place(slots.get(0).rootView, left, top, sw, sh);
+                      if (hintView != null) {
+                          hintView.setVisibility(View.VISIBLE);
+                          FrameLayout.LayoutParams hlp = (FrameLayout.LayoutParams) hintView.getLayoutParams();
+                          hlp.leftMargin = pad;
+                          hlp.rightMargin = pad;
+                          hlp.topMargin = top + sh + dp(10);
+                          hintView.setLayoutParams(hlp);
+                      }
+                      return;
+                  }
+
+                  if (hintView != null) hintView.setVisibility(View.GONE);
+
+                  if (isEnlarged()) {
+                      int bigW = Math.round((availW - gap) * (n == 4 ? 0.70f : 0.66f));
+                      int smallW = availW - gap - bigW;
+                      int otherCount = n - 1;
+                      int bigH = (n == 2) ? Math.round(availH * 0.78f) : availH;
+                      int bigTop = (n == 2) ? (pad + (availH - bigH) / 2) : pad;
+
+                      place(slots.get(enlargedIndex).rootView, pad, bigTop, bigW, bigH);
+
+                      int smallTotalH = (n == 2) ? Math.round(availH * 0.50f) : availH;
+                      int smallStartTop = (n == 2) ? (pad + (availH - smallTotalH) / 2) : pad;
+                      int smallH = (smallTotalH - gap * (otherCount - 1)) / otherCount;
+
+                      int k = 0;
+                      for (int i = 0; i < n; i++) {
+                          if (i == enlargedIndex) continue;
+                          int st = smallStartTop + k * (smallH + gap);
+                          place(slots.get(i).rootView, pad + bigW + gap, st, smallW, smallH);
+                          k++;
+                      }
+                      return;
+                  }
+
+                  if (n == 2) {
+                      int sw = (availW - gap) / 2;
+                      int sh = Math.round(availH * 0.66f);
+                      int top = pad + (availH - sh) / 2;
+                      place(slots.get(0).rootView, pad, top, sw, sh);
+                      place(slots.get(1).rootView, pad + sw + gap, top, sw, sh);
+                  } else if (n == 3) {
+                      int sw = (availW - gap) / 2;
+                      int sh = (availH - gap) / 2;
+                      place(slots.get(0).rootView, pad, pad, sw, sh);
+                      place(slots.get(1).rootView, pad + sw + gap, pad, sw, sh);
+                      place(slots.get(2).rootView, pad + (availW - sw) / 2, pad + sh + gap, sw, sh);
+                  } else {
+                      int sw = (availW - gap) / 2;
+                      int sh = (availH - gap) / 2;
+                      place(slots.get(0).rootView, pad, pad, sw, sh);
+                      place(slots.get(1).rootView, pad + sw + gap, pad, sw, sh);
+                      place(slots.get(2).rootView, pad, pad + sh + gap, sw, sh);
+                      place(slots.get(3).rootView, pad + sw + gap, pad + sh + gap, sw, sh);
+                  }
+              }
+
+              private void place(View v, int left, int top, int width, int height) {
+                  FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+                  if (lp == null) {
+                      lp = new FrameLayout.LayoutParams(width, height);
+                  } else {
+                      lp.width = width;
+                      lp.height = height;
+                  }
+                  lp.leftMargin = left;
+                  lp.topMargin = top;
+                  v.setLayoutParams(lp);
+              }
+
+              private int dp(int value) {
+                  return Math.round(value * context.getResources().getDisplayMetrics().density);
+              }
+
+              private DrmSessionManager buildClearKeyManager(String keyId, String key) {
+                  try {
+                      JSONObject keyObj = new JSONObject();
+                      keyObj.put("kty", "oct");
+                      keyObj.put("kid", toBase64Url(keyId));
+                      keyObj.put("k", toBase64Url(key));
+
+                      JSONArray keysArr = new JSONArray();
+                      keysArr.put(keyObj);
+
+                      JSONObject license = new JSONObject();
+                      license.put("keys", keysArr);
+                      license.put("type", "temporary");
+
+                      byte[] responseBytes = license.toString().getBytes(StandardCharsets.UTF_8);
+                      LocalMediaDrmCallback drmCallback = new LocalMediaDrmCallback(responseBytes);
+
+                      return new DefaultDrmSessionManager.Builder()
+                              .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                              .setMultiSession(false)
+                              .build(drmCallback);
+                  } catch (Exception e) {
+                      return null;
+                  }
+              }
+
+              private String toBase64Url(String input) {
+                  String clean = input.trim().replace("-", "").replace(" ", "");
+                  if (clean.matches("[0-9a-fA-F]+") && clean.length() % 2 == 0) {
+                      byte[] bytes = new byte[clean.length() / 2];
+                      for (int i = 0; i < clean.length(); i += 2) {
+                          bytes[i / 2] = (byte) Integer.parseInt(clean.substring(i, i + 2), 16);
+                      }
+                      return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+                  }
+                  return input.trim().replace("=", "");
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/stvplus/player/MainActivity.java
           package com.stvplus.player;
 
           import android.app.Dialog;
+          import android.app.PictureInPictureParams;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.content.res.Configuration;
           import android.graphics.Color;
           import android.graphics.drawable.ColorDrawable;
           import android.os.Build;
@@ -2417,18 +3192,23 @@ jobs:
           import android.text.InputFilter;
           import android.text.InputType;
           import android.text.TextWatcher;
+          import android.util.Rational;
           import android.view.KeyEvent;
           import android.view.LayoutInflater;
           import android.view.View;
           import android.view.Window;
           import android.view.WindowManager;
           import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputMethodManager;
           import android.widget.Button;
           import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.HorizontalScrollView;
           import android.widget.ImageView;
           import android.widget.LinearLayout;
           import android.widget.TextView;
           import android.widget.Toast;
+          import androidx.annotation.NonNull;
           import androidx.appcompat.app.AppCompatActivity;
           import androidx.core.graphics.Insets;
           import androidx.core.view.ViewCompat;
@@ -2444,14 +3224,18 @@ jobs:
           import com.stvplus.player.data.ChannelRepository;
           import com.stvplus.player.data.StorageManager;
           import com.stvplus.player.model.Channel;
+          import com.stvplus.player.player.MultiViewManager;
           import com.stvplus.player.player.PlayerController;
           import com.stvplus.player.player.StreamSniffer;
           import com.stvplus.player.player.VlcPlayerController;
           import com.stvplus.player.ui.ChannelAdapter;
           import com.stvplus.player.ui.GroupAdapter;
+          import com.stvplus.player.ui.HistoryAdapter;
           import org.videolan.libvlc.util.VLCVideoLayout;
+          import java.text.SimpleDateFormat;
           import java.util.ArrayList;
           import java.util.Collections;
+          import java.util.Date;
           import java.util.HashMap;
           import java.util.LinkedHashMap;
           import java.util.List;
@@ -2461,6 +3245,11 @@ jobs:
           public class MainActivity extends AppCompatActivity {
               private static final String GRP_ALL = "هەمی";
               private static final String GRP_FAV = "دڵخواز";
+              private static final long OK_LONG_PRESS_MS = 800L;
+
+              private static final int MV_PICK_NONE = 0;
+              private static final int MV_PICK_ADD = 1;
+              private static final int MV_PICK_REPLACE = 2;
 
               private static class OptionItem {
                   final String label;
@@ -2479,19 +3268,32 @@ jobs:
               private PlayerController playerController;
               private VlcPlayerController vlcController;
               private StreamSniffer streamSniffer;
+              private MultiViewManager mvManager;
 
               private PlayerView playerView;
               private VLCVideoLayout vlcVideoLayout;
               private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups, moveHintBar;
-              private TextView tvIbName, tvIbRes, tvIbCodec;
+              private TextView tvIbName, tvIbRes, tvIbCodec, tvSleepBadge, mvPickBanner;
               private ImageView ivIbLogo;
               private Button btnQuality, btnAudio, btnFit, btnSrcFirebase, btnSrcJson, btnToggleGroups;
               private Button btnRestoreDeleted, btnChangePin;
               private EditText etSearch;
               private RecyclerView rvGroups, rvChannels;
 
+              private View quickBarOverlay, historyStrip, btnClearHistory;
+              private RecyclerView rvHistory;
+              private TextView tvHistoryEmpty, tvQbName, tvQbGroup, tvQbTime, tvQbSleepLabel;
+              private ImageView ivQbLogo;
+              private HorizontalScrollView qbScrollView;
+              private View btnQbChannels, btnQbHistory, btnQbSearch, btnQbMultiview, btnQbPip, btnQbSleep, btnQbAudio;
+
+              private FrameLayout multiViewOverlay, mvContainer, mvMenuOverlay;
+              private TextView mvHintText, mvMenuTitle;
+              private Button btnMvAdd, btnMvSearchAdd, btnMvChange, btnMvPause, btnMvEnlarge, btnMvFull, btnMvRemove;
+
               private GroupAdapter groupAdapter;
               private ChannelAdapter channelAdapter;
+              private HistoryAdapter historyAdapter;
 
               private final List<Channel> allChannels = new ArrayList<>();
               private final List<Channel> filteredChannels = new ArrayList<>();
@@ -2512,14 +3314,30 @@ jobs:
               private int movingChannelId = -1;
               private List<Channel> moveBackupAll = null;
 
+              private boolean okPending = false;
+              private boolean okLongPressFired = false;
+              private int mvPickMode = MV_PICK_NONE;
+              private long sleepDeadlineMs = 0L;
+
               private final Handler uiHandler = new Handler(Looper.getMainLooper());
+              private final Runnable okLongPressTask = () -> {
+                  if (okPending && !isFinishing() && !isDestroyed()) {
+                      okLongPressFired = true;
+                      setQuickBarVisible(true, true);
+                  }
+              };
               private final Runnable hideInfoBarTask = () -> {
                   if (activeOptionDialog == null) {
                       infoBar.setVisibility(View.GONE);
                   }
               };
+              private final Runnable hideQuickBarTask = () -> {
+                  if (activeOptionDialog == null) {
+                      setQuickBarVisible(false, false);
+                  }
+              };
               private final Runnable hideMenuTask = () -> {
-                  if (movingChannelId == -1 && activeOptionDialog == null) {
+                  if (movingChannelId == -1 && activeOptionDialog == null && mvPickMode == MV_PICK_NONE) {
                       setMenuVisible(false, false);
                   }
               };
@@ -2534,8 +3352,28 @@ jobs:
                       vlcController.warmUpAsync();
                   }
               };
+              private final Runnable sleepTickTask = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (sleepDeadlineMs <= 0L) {
+                          updateSleepUi();
+                          return;
+                      }
+                      long remain = sleepDeadlineMs - System.currentTimeMillis();
+                      if (remain <= 0L) {
+                          sleepDeadlineMs = 0L;
+                          updateSleepUi();
+                          Toast.makeText(MainActivity.this, "دەمژمێرا خەوتنێ ب دوماهی هات", Toast.LENGTH_LONG).show();
+                          stopAllPlayback();
+                          finish();
+                          return;
+                      }
+                      updateSleepUi();
+                      uiHandler.postDelayed(this, Math.min(30_000L, remain));
+                  }
+              };
               private final Runnable switchToVlcTask = () -> {
-                  if (isFinishing() || isDestroyed()) return;
+                  if (isFinishing() || isDestroyed() || mvManager.isActive()) return;
                   if (currentChannel == null || vlcFallbackTried || vlcActive || currentChannel.hasClearKey()) return;
                   if (lastPlayedUrl == null || lastPlayedUrl.trim().isEmpty()) return;
 
@@ -2575,8 +3413,10 @@ jobs:
                   applyCutoutPadding();
                   streamSniffer = new StreamSniffer(this, findViewById(R.id.rootContainer));
                   setupPlayer();
+                  setupMultiView();
                   setupAdapters();
                   setupListeners();
+                  updateSleepUi();
                   loadSource(storage.getSelectedSource());
                   uiHandler.postDelayed(warmUpVlcTask, 1500L);
               }
@@ -2590,6 +3430,13 @@ jobs:
               private void hideLoader() {
                   uiHandler.removeCallbacks(showLoaderDelayedTask);
                   loaderBox.setVisibility(View.GONE);
+              }
+
+              private void stopAllPlayback() {
+                  streamSniffer.cancel();
+                  playerController.stop();
+                  vlcController.stop();
+                  if (mvManager != null) mvManager.exit();
               }
 
               private void enableEdgeToEdgeWindow() {
@@ -2647,8 +3494,15 @@ jobs:
                       return insets;
                   });
 
+                  ViewCompat.setOnApplyWindowInsetsListener(quickBarOverlay, (v, insets) -> {
+                      Insets cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+                      v.setPadding(cutout.left, 0, cutout.right, cutout.bottom);
+                      return insets;
+                  });
+
                   ViewCompat.requestApplyInsets(infoBar);
                   ViewCompat.requestApplyInsets(menuOverlay);
+                  ViewCompat.requestApplyInsets(quickBarOverlay);
               }
 
               private int dpToPx(int dp) {
@@ -2664,9 +3518,11 @@ jobs:
                   menuOverlay = findViewById(R.id.menuOverlay);
                   colGroups = findViewById(R.id.colGroups);
                   moveHintBar = findViewById(R.id.moveHintBar);
+                  mvPickBanner = findViewById(R.id.mvPickBanner);
                   tvIbName = findViewById(R.id.tvIbName);
                   tvIbRes = findViewById(R.id.tvIbRes);
                   tvIbCodec = findViewById(R.id.tvIbCodec);
+                  tvSleepBadge = findViewById(R.id.tvSleepBadge);
                   ivIbLogo = findViewById(R.id.ivIbLogo);
                   btnQuality = findViewById(R.id.btnQuality);
                   btnAudio = findViewById(R.id.btnAudio);
@@ -2679,31 +3535,75 @@ jobs:
                   etSearch = findViewById(R.id.etSearch);
                   rvGroups = findViewById(R.id.rvGroups);
                   rvChannels = findViewById(R.id.rvChannels);
+
+                  quickBarOverlay = findViewById(R.id.quickBarOverlay);
+                  historyStrip = findViewById(R.id.historyStrip);
+                  rvHistory = findViewById(R.id.rvHistory);
+                  btnClearHistory = findViewById(R.id.btnClearHistory);
+                  tvHistoryEmpty = findViewById(R.id.tvHistoryEmpty);
+                  ivQbLogo = findViewById(R.id.ivQbLogo);
+                  tvQbName = findViewById(R.id.tvQbName);
+                  tvQbGroup = findViewById(R.id.tvQbGroup);
+                  tvQbTime = findViewById(R.id.tvQbTime);
+                  qbScrollView = findViewById(R.id.qbScrollView);
+                  btnQbChannels = findViewById(R.id.btnQbChannels);
+                  btnQbHistory = findViewById(R.id.btnQbHistory);
+                  btnQbSearch = findViewById(R.id.btnQbSearch);
+                  btnQbMultiview = findViewById(R.id.btnQbMultiview);
+                  btnQbPip = findViewById(R.id.btnQbPip);
+                  btnQbSleep = findViewById(R.id.btnQbSleep);
+                  tvQbSleepLabel = findViewById(R.id.tvQbSleepLabel);
+                  btnQbAudio = findViewById(R.id.btnQbAudio);
+
+                  multiViewOverlay = findViewById(R.id.multiViewOverlay);
+                  mvContainer = findViewById(R.id.mvContainer);
+                  mvHintText = findViewById(R.id.mvHintText);
+                  mvMenuOverlay = findViewById(R.id.mvMenuOverlay);
+                  mvMenuTitle = findViewById(R.id.mvMenuTitle);
+                  btnMvAdd = findViewById(R.id.btnMvAdd);
+                  btnMvSearchAdd = findViewById(R.id.btnMvSearchAdd);
+                  btnMvChange = findViewById(R.id.btnMvChange);
+                  btnMvPause = findViewById(R.id.btnMvPause);
+                  btnMvEnlarge = findViewById(R.id.btnMvEnlarge);
+                  btnMvFull = findViewById(R.id.btnMvFull);
+                  btnMvRemove = findViewById(R.id.btnMvRemove);
               }
 
               private void setupPlayer() {
-                  playerView.setOnClickListener(v ->
-                          setMenuVisible(menuOverlay.getVisibility() != View.VISIBLE, false));
-                  vlcVideoLayout.setOnClickListener(v ->
-                          setMenuVisible(menuOverlay.getVisibility() != View.VISIBLE, false));
+                  View.OnClickListener toggleMenu = v -> {
+                      if (quickBarOverlay.getVisibility() == View.VISIBLE) {
+                          setQuickBarVisible(false, false);
+                      } else {
+                          setMenuVisible(menuOverlay.getVisibility() != View.VISIBLE, false);
+                      }
+                  };
+                  View.OnLongClickListener openQuick = v -> {
+                      setQuickBarVisible(true, false);
+                      return true;
+                  };
+
+                  playerView.setOnClickListener(toggleMenu);
+                  playerView.setOnLongClickListener(openQuick);
+                  vlcVideoLayout.setOnClickListener(toggleMenu);
+                  vlcVideoLayout.setOnLongClickListener(openQuick);
 
                   playerController = new PlayerController(this, playerView, new PlayerController.Callback() {
                       @Override
                       public void onBuffering() {
-                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           scheduleLoaderShow();
                       }
 
                       @Override
                       public void onReady() {
-                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           hideLoader();
                           errorScreen.setVisibility(View.GONE);
                       }
 
                       @Override
                       public void onError(int errorCode, String reason) {
-                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           if (currentChannel != null
                                   && !sniffFallbackTried
                                   && !shouldSniffUrl(currentChannel, lastPlayedUrl)
@@ -2719,13 +3619,13 @@ jobs:
 
                       @Override
                       public void onVideoSize(int width, int height) {
-                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           tvIbRes.setText(width + " × " + height);
                       }
 
                       @Override
                       public void onCodecInfo(String codecSummary) {
-                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           int slash = codecSummary.indexOf('/');
                           if (slash > 0) {
                               lastVideoCodec = codecSummary.substring(0, slash);
@@ -2735,7 +3635,7 @@ jobs:
 
                       @Override
                       public void onUnsupportedAudio(String audioCodec) {
-                          if (vlcActive || vlcFallbackTried || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || vlcFallbackTried || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           if (currentChannel == null || currentChannel.hasClearKey()) return;
                           pendingUnsupportedAudio = audioCodec;
                           uiHandler.removeCallbacks(switchToVlcTask);
@@ -2744,13 +3644,13 @@ jobs:
 
                       @Override
                       public void onAudioTrackReady() {
-                          if (vlcActive) return;
+                          if (vlcActive || mvManager.isActive()) return;
                           uiHandler.removeCallbacks(switchToVlcTask);
                       }
 
                       @Override
                       public void onTracksUpdated() {
-                          if (vlcActive || isFinishing() || isDestroyed()) return;
+                          if (vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           updateTrackButtons();
                       }
                   });
@@ -2761,13 +3661,13 @@ jobs:
                   vlcController = new VlcPlayerController(this, vlcVideoLayout, new VlcPlayerController.Callback() {
                       @Override
                       public void onBuffering() {
-                          if (!vlcActive || isFinishing() || isDestroyed()) return;
+                          if (!vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           scheduleLoaderShow();
                       }
 
                       @Override
                       public void onReady() {
-                          if (!vlcActive || isFinishing() || isDestroyed()) return;
+                          if (!vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           hideLoader();
                           errorScreen.setVisibility(View.GONE);
                           updateTrackButtons();
@@ -2777,10 +3677,31 @@ jobs:
 
                       @Override
                       public void onError(String reason) {
-                          if (!vlcActive || isFinishing() || isDestroyed()) return;
+                          if (!vlcActive || mvManager.isActive() || isFinishing() || isDestroyed()) return;
                           hideLoader();
                           errorScreen.setVisibility(View.VISIBLE);
                           Toast.makeText(MainActivity.this, "کەناڵ کار ناکەت: " + reason, Toast.LENGTH_SHORT).show();
+                      }
+                  });
+              }
+
+              private void setupMultiView() {
+                  mvManager = new MultiViewManager(this, mvContainer, mvHintText, new MultiViewManager.Listener() {
+                      @Override
+                      public void onSlotClicked(int index) {
+                          showMultiViewMenu();
+                      }
+
+                      @Override
+                      public void onActiveChanged(int index, Channel channel) {
+                          if (channel != null) {
+                              mvMenuTitle.setText(channel.name);
+                          }
+                      }
+
+                      @Override
+                      public void onScreenCountChanged(int count) {
+                          updateMultiViewMenuButtons();
                       }
                   });
               }
@@ -2808,6 +3729,10 @@ jobs:
                   channelAdapter = new ChannelAdapter(storage, new ChannelAdapter.OnChannelAction() {
                       @Override
                       public void onPlay(Channel channel, int position) {
+                          if (mvPickMode != MV_PICK_NONE) {
+                              handleMultiViewPick(channel);
+                              return;
+                          }
                           if (movingChannelId != -1) {
                               finishMoveMode(true);
                               return;
@@ -2817,10 +3742,18 @@ jobs:
 
                       @Override
                       public void onAction(Channel channel, int position, int actionIndex) {
+                          if (mvPickMode != MV_PICK_NONE) return;
                           handleChannelAction(channel, position, actionIndex);
                       }
                   });
                   rvChannels.setAdapter(channelAdapter);
+
+                  rvHistory.setLayoutManager(new LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false));
+                  historyAdapter = new HistoryAdapter(ch -> {
+                      setQuickBarVisible(false, false);
+                      playFromHistory(ch);
+                  });
+                  rvHistory.setAdapter(historyAdapter);
               }
 
               private void setupListeners() {
@@ -2878,6 +3811,468 @@ jobs:
                           resetMenuTimer();
                       }
                   });
+
+                  // Quick Bar Listeners
+                  btnQbChannels.setOnClickListener(v -> {
+                      setQuickBarVisible(false, false);
+                      setMenuVisible(true, false);
+                  });
+
+                  btnQbHistory.setOnFocusChangeListener((v, hasFocus) -> {
+                      if (hasFocus && quickBarOverlay.getVisibility() == View.VISIBLE) {
+                          showHistoryStrip();
+                          resetQuickBarTimer();
+                      } else {
+                          uiHandler.post(this::hideHistoryStripIfUnfocused);
+                      }
+                  });
+
+                  btnQbHistory.setOnClickListener(v -> {
+                      showHistoryStrip();
+                      resetQuickBarTimer();
+                      if (rvHistory.getAdapter() != null && rvHistory.getAdapter().getItemCount() > 0) {
+                          rvHistory.post(() -> {
+                              RecyclerView.ViewHolder vh = rvHistory.findViewHolderForAdapterPosition(0);
+                              if (vh != null) vh.itemView.requestFocus();
+                              else btnClearHistory.requestFocus();
+                          });
+                      } else {
+                          btnClearHistory.requestFocus();
+                      }
+                  });
+
+                  btnClearHistory.setOnClickListener(v -> {
+                      storage.clearHistory(storage.getSelectedSource());
+                      refreshHistoryData();
+                      Toast.makeText(this, "مێژوو هاتە پاقژکرن", Toast.LENGTH_SHORT).show();
+                      btnQbHistory.requestFocus();
+                      resetQuickBarTimer();
+                  });
+
+                  btnQbSearch.setOnClickListener(v -> {
+                      setQuickBarVisible(false, false);
+                      setMenuVisible(true, false);
+                      focusSearchWithKeyboard();
+                  });
+
+                  btnQbMultiview.setOnClickListener(v -> {
+                      setQuickBarVisible(false, false);
+                      enterMultiView();
+                  });
+
+                  btnQbPip.setOnClickListener(v -> {
+                      setQuickBarVisible(false, false);
+                      enterPipMode();
+                  });
+
+                  btnQbSleep.setOnClickListener(v -> openSleepTimerDialog());
+
+                  btnQbAudio.setOnClickListener(v -> {
+                      setQuickBarVisible(false, false);
+                      openAudioPicker();
+                  });
+
+                  // Multi-view Side Menu Listeners
+                  mvMenuOverlay.setOnClickListener(v -> mvMenuOverlay.setVisibility(View.GONE));
+
+                  btnMvAdd.setOnClickListener(v -> {
+                      mvMenuOverlay.setVisibility(View.GONE);
+                      openMenuForMultiView(MV_PICK_ADD, false);
+                  });
+
+                  btnMvSearchAdd.setOnClickListener(v -> {
+                      mvMenuOverlay.setVisibility(View.GONE);
+                      openMenuForMultiView(MV_PICK_ADD, true);
+                  });
+
+                  btnMvChange.setOnClickListener(v -> {
+                      mvMenuOverlay.setVisibility(View.GONE);
+                      openMenuForMultiView(MV_PICK_REPLACE, false);
+                  });
+
+                  btnMvPause.setOnClickListener(v -> {
+                      mvManager.togglePauseActive();
+                      updateMultiViewMenuButtons();
+                      mvMenuOverlay.setVisibility(View.GONE);
+                  });
+
+                  btnMvEnlarge.setOnClickListener(v -> {
+                      mvManager.toggleEnlargeActive();
+                      updateMultiViewMenuButtons();
+                      mvMenuOverlay.setVisibility(View.GONE);
+                  });
+
+                  btnMvFull.setOnClickListener(v -> {
+                      mvMenuOverlay.setVisibility(View.GONE);
+                      exitMultiViewToFullscreen();
+                  });
+
+                  btnMvRemove.setOnClickListener(v -> {
+                      mvMenuOverlay.setVisibility(View.GONE);
+                      Channel fallback = mvManager.getActiveChannel();
+                      int left = mvManager.removeActiveScreen();
+                      if (left == 0) {
+                          exitMultiViewWithChannel(fallback != null ? fallback : currentChannel);
+                      }
+                  });
+              }
+
+              private void setQuickBarVisible(boolean show, boolean focusHistory) {
+                  if (mvManager.isActive()) return;
+                  if (show) {
+                      hideKeyboard();
+                      infoBar.setVisibility(View.GONE);
+                      uiHandler.removeCallbacks(hideInfoBarTask);
+                      if (menuOverlay.getVisibility() == View.VISIBLE) {
+                          menuOverlay.setVisibility(View.GONE);
+                          colGroups.setVisibility(View.GONE);
+                          channelAdapter.closeActions();
+                      }
+                      if (currentChannel != null) {
+                          tvQbName.setText(currentChannel.name);
+                          tvQbGroup.setText(currentChannel.group == null ? "" : currentChannel.group);
+                          if (currentChannel.logo != null && !currentChannel.logo.trim().isEmpty()) {
+                              Glide.with(this).load(currentChannel.logo).override(96, 96).centerInside()
+                                      .placeholder(android.R.drawable.ic_media_play).into(ivQbLogo);
+                          } else {
+                              ivQbLogo.setImageResource(android.R.drawable.ic_media_play);
+                          }
+                      }
+                      tvQbTime.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+                      updateSleepUi();
+                      quickBarOverlay.setVisibility(View.VISIBLE);
+                      qbScrollView.post(() -> {
+                          View target = focusHistory ? btnQbHistory : btnQbChannels;
+                          target.requestFocus();
+                          if (focusHistory) {
+                              showHistoryStrip();
+                          } else {
+                              historyStrip.setVisibility(View.GONE);
+                          }
+                      });
+                      resetQuickBarTimer();
+                  } else {
+                      uiHandler.removeCallbacks(hideQuickBarTask);
+                      historyStrip.setVisibility(View.GONE);
+                      quickBarOverlay.setVisibility(View.GONE);
+                      hideSystemBars();
+                  }
+              }
+
+              private void resetQuickBarTimer() {
+                  uiHandler.removeCallbacks(hideQuickBarTask);
+                  if (quickBarOverlay.getVisibility() == View.VISIBLE && activeOptionDialog == null) {
+                      uiHandler.postDelayed(hideQuickBarTask, 12_000L);
+                  }
+              }
+
+              private void refreshHistoryData() {
+                  List<Integer> ids = storage.getHistory(storage.getSelectedSource());
+                  List<Channel> list = new ArrayList<>();
+                  for (Integer id : ids) {
+                      for (Channel ch : allChannels) {
+                          if (ch.id == id) {
+                              list.add(ch);
+                              break;
+                          }
+                      }
+                  }
+                  historyAdapter.submitList(list);
+                  if (list.isEmpty()) {
+                      rvHistory.setVisibility(View.GONE);
+                      tvHistoryEmpty.setVisibility(View.VISIBLE);
+                  } else {
+                      rvHistory.setVisibility(View.VISIBLE);
+                      tvHistoryEmpty.setVisibility(View.GONE);
+                  }
+              }
+
+              private void showHistoryStrip() {
+                  refreshHistoryData();
+                  historyStrip.setVisibility(View.VISIBLE);
+              }
+
+              private void hideHistoryStripIfUnfocused() {
+                  if (quickBarOverlay.getVisibility() != View.VISIBLE) {
+                      historyStrip.setVisibility(View.GONE);
+                      return;
+                  }
+                  View focused = getCurrentFocus();
+                  if (focused == btnQbHistory || isDescendantOf(focused, historyStrip)) {
+                      return;
+                  }
+                  historyStrip.setVisibility(View.GONE);
+              }
+
+              private boolean isDescendantOf(View child, View parent) {
+                  if (child == null || parent == null) return false;
+                  View cur = child;
+                  while (cur != null) {
+                      if (cur == parent) return true;
+                      if (cur.getParent() instanceof View) {
+                          cur = (View) cur.getParent();
+                      } else {
+                          break;
+                      }
+                  }
+                  return false;
+              }
+
+              private void playFromHistory(Channel ch) {
+                  if (ch == null) return;
+                  int idx = filteredChannels.indexOf(ch);
+                  if (idx == -1) {
+                      selectedGroup = GRP_ALL;
+                      storage.setLastGroupName(GRP_ALL);
+                      btnToggleGroups.setText(GRP_ALL);
+                      if (etSearch.getText() != null && etSearch.getText().length() > 0) {
+                          etSearch.setText("");
+                      }
+                      applyFilter();
+                      idx = filteredChannels.indexOf(ch);
+                  }
+                  if (idx >= 0) {
+                      requestPlayChannel(ch, idx, false);
+                  }
+              }
+
+              private void focusSearchWithKeyboard() {
+                  etSearch.post(() -> {
+                      etSearch.requestFocus();
+                      InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                      if (imm != null) {
+                          imm.showSoftInput(etSearch, InputMethodManager.SHOW_IMPLICIT);
+                      }
+                  });
+              }
+
+              private void hideKeyboard() {
+                  View f = getCurrentFocus();
+                  if (f == null) f = etSearch;
+                  InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                  if (imm != null && f != null) {
+                      imm.hideSoftInputFromWindow(f.getWindowToken(), 0);
+                  }
+              }
+
+              private void enterPipMode() {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                          || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                      Toast.makeText(this, "ئەڤ ئامیرە پشتەڤانیا PiP ناکەت", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  try {
+                      infoBar.setVisibility(View.GONE);
+                      quickBarOverlay.setVisibility(View.GONE);
+                      menuOverlay.setVisibility(View.GONE);
+                      PictureInPictureParams params = new PictureInPictureParams.Builder()
+                              .setAspectRatio(new Rational(16, 9))
+                              .build();
+                      enterPictureInPictureMode(params);
+                  } catch (Exception e) {
+                      Toast.makeText(this, "نەهاتە ڤەکرن د دۆخێ PiP دا", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              @Override
+              public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, @NonNull Configuration newConfig) {
+                  super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+                  if (isInPictureInPictureMode) {
+                      uiHandler.removeCallbacks(hideInfoBarTask);
+                      uiHandler.removeCallbacks(hideQuickBarTask);
+                      uiHandler.removeCallbacks(hideMenuTask);
+                      infoBar.setVisibility(View.GONE);
+                      quickBarOverlay.setVisibility(View.GONE);
+                      menuOverlay.setVisibility(View.GONE);
+                      mvMenuOverlay.setVisibility(View.GONE);
+                  } else {
+                      hideSystemBars();
+                  }
+              }
+
+              private void openSleepTimerDialog() {
+                  int[] minutes = {0, 15, 30, 45, 60, 90, 120};
+                  long remainMin = sleepDeadlineMs > 0L
+                          ? Math.max(1L, (sleepDeadlineMs - System.currentTimeMillis() + 59_999L) / 60_000L)
+                          : 0L;
+
+                  List<OptionItem> items = new ArrayList<>();
+                  for (int m : minutes) {
+                      String label = (m == 0) ? "بەتاڵکرن (Off)" : (m + " خولەک");
+                      boolean selected = (m == 0 && sleepDeadlineMs <= 0L);
+                      final int chosen = m;
+                      items.add(new OptionItem(label, selected, () -> {
+                          uiHandler.removeCallbacks(sleepTickTask);
+                          if (chosen == 0) {
+                              sleepDeadlineMs = 0L;
+                              Toast.makeText(this, "دەمژمێرا خەوتنێ هاتە گرتن", Toast.LENGTH_SHORT).show();
+                          } else {
+                              sleepDeadlineMs = System.currentTimeMillis() + chosen * 60_000L;
+                              uiHandler.post(sleepTickTask);
+                              Toast.makeText(this, "ئەپ دێ پشتی " + chosen + " خولەکان راوەستیت", Toast.LENGTH_SHORT).show();
+                          }
+                          updateSleepUi();
+                      }));
+                  }
+                  String title = (remainMin > 0)
+                          ? ("دەمژمێرا خەوتنێ (" + remainMin + " خولەک ماینە)")
+                          : "دەمژمێرا خەوتنێ (Sleep)";
+                  showOptionDialog(title, items, btnQbSleep);
+              }
+
+              private void updateSleepUi() {
+                  if (sleepDeadlineMs > 0L) {
+                      long remainMin = Math.max(1L, (sleepDeadlineMs - System.currentTimeMillis() + 59_999L) / 60_000L);
+                      tvSleepBadge.setText("⏱ " + remainMin + " خولەک");
+                      tvSleepBadge.setVisibility(View.VISIBLE);
+                      tvQbSleepLabel.setText(remainMin + " خولەک");
+                  } else {
+                      tvSleepBadge.setVisibility(View.GONE);
+                      tvQbSleepLabel.setText("خەوتن");
+                  }
+              }
+
+              private void enterMultiView() {
+                  if (currentChannel == null) {
+                      Toast.makeText(this, "کەناڵەک نەهاتییە هەڵبژارتن", Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  uiHandler.removeCallbacks(switchToVlcTask);
+                  uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.removeCallbacks(hideQuickBarTask);
+                  hideLoader();
+                  errorScreen.setVisibility(View.GONE);
+                  infoBar.setVisibility(View.GONE);
+                  quickBarOverlay.setVisibility(View.GONE);
+                  menuOverlay.setVisibility(View.GONE);
+
+                  String url = (lastPlayedUrl != null && !lastPlayedUrl.trim().isEmpty()) ? lastPlayedUrl : currentChannel.url;
+                  Map<String, String> headers = lastPlayedHeaders;
+                  String ua = lastPlayedUa;
+
+                  playerController.stop();
+                  vlcController.stop();
+                  vlcActive = false;
+                  playerView.setVisibility(View.GONE);
+                  vlcVideoLayout.setVisibility(View.GONE);
+
+                  multiViewOverlay.setVisibility(View.VISIBLE);
+                  mvMenuOverlay.setVisibility(View.GONE);
+                  mvPickMode = MV_PICK_NONE;
+                  mvPickBanner.setVisibility(View.GONE);
+
+                  mvMenuTitle.setText(currentChannel.name);
+                  mvManager.startWith(currentChannel, url, headers, ua);
+                  updateMultiViewMenuButtons();
+              }
+
+              private void showMultiViewMenu() {
+                  if (!mvManager.isActive()) return;
+                  Channel active = mvManager.getActiveChannel();
+                  mvMenuTitle.setText(active != null ? active.name : "Multi-view");
+                  updateMultiViewMenuButtons();
+                  mvMenuOverlay.setVisibility(View.VISIBLE);
+                  btnMvAdd.post(() -> {
+                      if (btnMvAdd.getVisibility() == View.VISIBLE) btnMvAdd.requestFocus();
+                      else btnMvChange.requestFocus();
+                  });
+              }
+
+              private void updateMultiViewMenuButtons() {
+                  int count = mvManager.getScreenCount();
+                  boolean canAdd = count < MultiViewManager.MAX_SCREENS;
+                  btnMvAdd.setVisibility(canAdd ? View.VISIBLE : View.GONE);
+                  btnMvSearchAdd.setVisibility(canAdd ? View.VISIBLE : View.GONE);
+                  btnMvEnlarge.setVisibility(count >= 2 ? View.VISIBLE : View.GONE);
+                  btnMvEnlarge.setText(mvManager.isEnlarged() ? "بچووککرنا شاشێ" : "مەزنکرنا شاشێ");
+                  btnMvPause.setText(mvManager.isActivePaused() ? "دەستپێکرن (Play)" : "راوەستاندن (Pause)");
+              }
+
+              private void openMenuForMultiView(int mode, boolean focusSearch) {
+                  mvPickMode = mode;
+                  mvPickBanner.setVisibility(View.VISIBLE);
+                  mvPickBanner.setText(mode == MV_PICK_ADD
+                          ? "کەناڵەکێ هەڵبژێرە بۆ زێدەکرنا شاشا نوو"
+                          : "کەناڵێ نوو هەڵبژێرە بۆ گوهۆڕینا ڤێ شاشێ");
+                  setMenuVisible(true, false);
+                  if (focusSearch) {
+                      focusSearchWithKeyboard();
+                  }
+              }
+
+              private void handleMultiViewPick(Channel ch) {
+                  if (ch == null) return;
+                  final int mode = mvPickMode;
+                  if (storage.isLocked(storage.getSelectedSource(), ch.id)) {
+                      showPinDialog("کەناڵ یا قفلکرییە", "کۆدا قفلێ بنڤیسە بۆ «" + ch.name + "»", true, pin -> {
+                          if (pin.equals(storage.getPinCode())) {
+                              applyMultiViewPick(ch, mode);
+                              return true;
+                          }
+                          Toast.makeText(this, "کۆد یا خەلەتە!", Toast.LENGTH_SHORT).show();
+                          return false;
+                      });
+                      return;
+                  }
+                  applyMultiViewPick(ch, mode);
+              }
+
+              private void applyMultiViewPick(Channel ch, int mode) {
+                  mvPickMode = MV_PICK_NONE;
+                  mvPickBanner.setVisibility(View.GONE);
+                  hideKeyboard();
+                  menuOverlay.setVisibility(View.GONE);
+                  colGroups.setVisibility(View.GONE);
+
+                  if (shouldSniffUrl(ch, ch.url)) {
+                      scheduleLoaderShow();
+                      streamSniffer.sniff(ch.url, new StreamSniffer.Callback() {
+                          @Override
+                          public void onFound(StreamSniffer.SniffResult result) {
+                              if (isFinishing() || isDestroyed() || !mvManager.isActive()) return;
+                              hideLoader();
+                              if (mode == MV_PICK_ADD) {
+                                  mvManager.addScreen(ch, result.url, result.headers, result.userAgent);
+                              } else {
+                                  mvManager.replaceActiveScreen(ch, result.url, result.headers, result.userAgent);
+                              }
+                          }
+
+                          @Override
+                          public void onFailed(String reason) {
+                              if (isFinishing() || isDestroyed()) return;
+                              hideLoader();
+                              Toast.makeText(MainActivity.this, "لینک نەهاتە دیتن: " + reason, Toast.LENGTH_SHORT).show();
+                          }
+                      });
+                  } else {
+                      if (mode == MV_PICK_ADD) {
+                          mvManager.addScreen(ch, ch.url, null, null);
+                      } else {
+                          mvManager.replaceActiveScreen(ch, ch.url, null, null);
+                      }
+                  }
+              }
+
+              private void exitMultiViewToFullscreen() {
+                  Channel target = mvManager.getActiveChannel();
+                  exitMultiViewWithChannel(target != null ? target : currentChannel);
+              }
+
+              private void exitMultiViewWithChannel(Channel target) {
+                  mvPickMode = MV_PICK_NONE;
+                  mvPickBanner.setVisibility(View.GONE);
+                  mvMenuOverlay.setVisibility(View.GONE);
+                  multiViewOverlay.setVisibility(View.GONE);
+                  menuOverlay.setVisibility(View.GONE);
+                  mvManager.exit();
+
+                  playerView.setVisibility(View.VISIBLE);
+                  if (target != null) {
+                      int idx = filteredChannels.indexOf(target);
+                      if (idx < 0) idx = 0;
+                      playChannel(target, idx);
+                  }
               }
 
               private void handleChannelAction(Channel ch, int pos, int actionIndex) {
@@ -3097,6 +4492,7 @@ jobs:
               private void showPinDialog(String title, String message, boolean showDefaultHint, PinHandler handler) {
                   dismissOptionDialog();
                   uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.removeCallbacks(hideQuickBarTask);
                   uiHandler.removeCallbacks(hideMenuTask);
 
                   Dialog dialog = new Dialog(this);
@@ -3277,10 +4673,13 @@ jobs:
                       hideSystemBars();
                       if (menuOverlay.getVisibility() == View.VISIBLE) {
                           resetMenuTimer();
-                      } else {
+                      } else if (quickBarOverlay.getVisibility() == View.VISIBLE) {
+                          resetQuickBarTimer();
+                      } else if (!mvManager.isActive()) {
                           showInfoBarTemp();
                       }
-                      if (returnFocusView != null && infoBar.getVisibility() == View.VISIBLE) {
+                      if (returnFocusView != null && (infoBar.getVisibility() == View.VISIBLE
+                              || quickBarOverlay.getVisibility() == View.VISIBLE)) {
                           returnFocusView.requestFocus();
                       }
                   });
@@ -3401,6 +4800,7 @@ jobs:
               private void showOptionDialog(String title, List<OptionItem> items, View returnFocusView) {
                   dismissOptionDialog();
                   uiHandler.removeCallbacks(hideInfoBarTask);
+                  uiHandler.removeCallbacks(hideQuickBarTask);
 
                   Dialog dialog = new Dialog(this);
                   dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -3559,6 +4959,11 @@ jobs:
                           rebuildGroups();
                           applyFilter();
 
+                          if (mvManager.isActive()) {
+                              hideLoader();
+                              return;
+                          }
+
                           int lastId = storage.getLastChannelId();
                           int target = 0;
                           for (int i = 0; i < filteredChannels.size(); i++) {
@@ -3681,6 +5086,7 @@ jobs:
                   lastVideoCodec = "";
                   pendingUnsupportedAudio = "";
                   storage.setLastChannelId(ch.id);
+                  storage.addHistory(storage.getSelectedSource(), ch.id);
 
                   activeCustomAudioIndex = -1;
                   if (ch.hasAudioTracks()) {
@@ -3805,7 +5211,7 @@ jobs:
                   streamSniffer.sniff(url, new StreamSniffer.Callback() {
                       @Override
                       public void onFound(StreamSniffer.SniffResult result) {
-                          if (isFinishing() || isDestroyed() || currentChannel != ch) return;
+                          if (isFinishing() || isDestroyed() || currentChannel != ch || mvManager.isActive()) return;
                           lastPlayedUrl = result.url;
                           lastPlayedHeaders = result.headers;
                           lastPlayedUa = result.userAgent;
@@ -3818,7 +5224,7 @@ jobs:
 
                       @Override
                       public void onFailed(String reason) {
-                          if (isFinishing() || isDestroyed() || currentChannel != ch) return;
+                          if (isFinishing() || isDestroyed() || currentChannel != ch || mvManager.isActive()) return;
                           hideLoader();
                           errorScreen.setVisibility(View.VISIBLE);
                           Toast.makeText(MainActivity.this, "لینک نەهاتە دیتن: " + reason, Toast.LENGTH_SHORT).show();
@@ -3831,20 +5237,30 @@ jobs:
                       finishMoveMode(false);
                   }
                   if (!show) {
+                      hideKeyboard();
                       channelAdapter.closeActions();
+                      if (mvPickMode != MV_PICK_NONE) {
+                          mvPickMode = MV_PICK_NONE;
+                          mvPickBanner.setVisibility(View.GONE);
+                      }
                   }
                   menuOverlay.setVisibility(show ? View.VISIBLE : View.GONE);
                   colGroups.setVisibility(show && showGroups ? View.VISIBLE : View.GONE);
                   if (show) {
                       infoBar.setVisibility(View.GONE);
+                      quickBarOverlay.setVisibility(View.GONE);
+                      historyStrip.setVisibility(View.GONE);
                       uiHandler.removeCallbacks(hideInfoBarTask);
+                      uiHandler.removeCallbacks(hideQuickBarTask);
                       int focusIdx = Math.max(0, currentPlayIndex);
                       focusChannelAt(focusIdx);
                       resetMenuTimer();
                   } else {
                       uiHandler.removeCallbacks(hideMenuTask);
                       hideSystemBars();
-                      showInfoBarTemp();
+                      if (!mvManager.isActive()) {
+                          showInfoBarTemp();
+                      }
                   }
               }
 
@@ -3873,6 +5289,7 @@ jobs:
               }
 
               private void showInfoBarTemp() {
+                  if (mvManager.isActive() || quickBarOverlay.getVisibility() == View.VISIBLE) return;
                   infoBar.setVisibility(View.VISIBLE);
                   uiHandler.removeCallbacks(hideInfoBarTask);
                   if (activeOptionDialog == null) {
@@ -3885,6 +5302,7 @@ jobs:
                   if (menuOverlay.getVisibility() == View.VISIBLE
                           && movingChannelId == -1
                           && activeOptionDialog == null
+                          && mvPickMode == MV_PICK_NONE
                           && !etSearch.hasFocus()) {
                       uiHandler.postDelayed(hideMenuTask, 15_000);
                   }
@@ -3892,16 +5310,105 @@ jobs:
 
               @Override
               public boolean dispatchKeyEvent(KeyEvent event) {
-                  if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                      int code = event.getKeyCode();
-                      boolean menuOpen = menuOverlay.getVisibility() == View.VISIBLE;
+                  int action = event.getAction();
+                  int code = event.getKeyCode();
+                  boolean isOkKey = (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER);
+                  boolean menuOpen = menuOverlay.getVisibility() == View.VISIBLE;
+                  boolean quickOpen = quickBarOverlay.getVisibility() == View.VISIBLE;
+                  boolean mvOpen = mvManager != null && mvManager.isActive();
+                  boolean mvMenuOpen = mvMenuOverlay.getVisibility() == View.VISIBLE;
 
-                      if (!menuOpen) {
-                          if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
-                              if (infoBar.getVisibility() == View.VISIBLE && isInfoBarFocused()) {
-                                  return super.dispatchKeyEvent(event);
+                  // Long-press OK (~0.8s) opens Quick Bar in fullscreen playback
+                  if (isOkKey && !menuOpen && !quickOpen && !mvOpen && activeOptionDialog == null) {
+                      if (infoBar.getVisibility() == View.VISIBLE && isInfoBarFocused()) {
+                          return super.dispatchKeyEvent(event);
+                      }
+                      if (action == KeyEvent.ACTION_DOWN) {
+                          if (event.getRepeatCount() == 0 && !okPending) {
+                              okPending = true;
+                              okLongPressFired = false;
+                              uiHandler.postDelayed(okLongPressTask, OK_LONG_PRESS_MS);
+                          }
+                          return true;
+                      } else if (action == KeyEvent.ACTION_UP) {
+                          if (okPending) {
+                              uiHandler.removeCallbacks(okLongPressTask);
+                              boolean fired = okLongPressFired;
+                              okPending = false;
+                              okLongPressFired = false;
+                              if (!fired) {
+                                  setMenuVisible(true, false);
                               }
-                              setMenuVisible(true, false);
+                          }
+                          return true;
+                      }
+                  }
+
+                  if (action == KeyEvent.ACTION_DOWN) {
+                      if (code == KeyEvent.KEYCODE_BACK && okPending) {
+                          uiHandler.removeCallbacks(okLongPressTask);
+                          okPending = false;
+                          okLongPressFired = false;
+                      }
+
+                      // Quick Bar active
+                      if (quickOpen) {
+                          resetQuickBarTimer();
+                          if (code == KeyEvent.KEYCODE_BACK) {
+                              setQuickBarVisible(false, false);
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_UP && getCurrentFocus() == btnQbHistory
+                                  && historyStrip.getVisibility() == View.VISIBLE) {
+                              if (rvHistory.getAdapter() != null && rvHistory.getAdapter().getItemCount() > 0) {
+                                  RecyclerView.ViewHolder vh = rvHistory.findViewHolderForAdapterPosition(0);
+                                  if (vh != null) vh.itemView.requestFocus();
+                                  else btnClearHistory.requestFocus();
+                              } else {
+                                  btnClearHistory.requestFocus();
+                              }
+                              return true;
+                          } else if (code == KeyEvent.KEYCODE_DPAD_DOWN && isDescendantOf(getCurrentFocus(), historyStrip)) {
+                              btnQbHistory.requestFocus();
+                              return true;
+                          }
+                          return super.dispatchKeyEvent(event);
+                      }
+
+                      // Multi-view active (when channel picker menu is closed)
+                      if (mvOpen && !menuOpen) {
+                          if (mvMenuOpen) {
+                              if (code == KeyEvent.KEYCODE_BACK) {
+                                  mvMenuOverlay.setVisibility(View.GONE);
+                                  return true;
+                              }
+                              return super.dispatchKeyEvent(event);
+                          } else {
+                              if (isOkKey) {
+                                  showMultiViewMenu();
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                                  mvManager.moveSelection(-1, 0);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                                  mvManager.moveSelection(1, 0);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                                  mvManager.moveSelection(0, -1);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                                  mvManager.moveSelection(0, 1);
+                                  return true;
+                              } else if (code == KeyEvent.KEYCODE_BACK) {
+                                  exitMultiViewToFullscreen();
+                                  return true;
+                              }
+                          }
+                      }
+
+                      // Fullscreen single player (no menus open)
+                      if (!menuOpen && !mvOpen) {
+                          if (code == KeyEvent.KEYCODE_MENU) {
+                              setQuickBarVisible(true, true);
                               return true;
                           } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
                               if (currentPlayIndex < filteredChannels.size() - 1) {
@@ -3926,7 +5433,7 @@ jobs:
                               infoBar.setVisibility(View.GONE);
                               return true;
                           }
-                      } else {
+                      } else if (menuOpen) {
                           resetMenuTimer();
 
                           if (movingChannelId != -1) {
@@ -3936,7 +5443,7 @@ jobs:
                               } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
                                   moveActiveChannel(1);
                                   return true;
-                              } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                              } else if (isOkKey) {
                                   finishMoveMode(true);
                                   return true;
                               } else if (code == KeyEvent.KEYCODE_BACK) {
@@ -3960,7 +5467,7 @@ jobs:
                                       channelAdapter.moveActionSelection(-1);
                                   }
                                   return true;
-                              } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                              } else if (isOkKey) {
                                   Channel actCh = channelAdapter.getActionChannel();
                                   int actPos = channelAdapter.getActionPosition();
                                   int actIdx = channelAdapter.getActiveActionIndex();
@@ -3985,7 +5492,7 @@ jobs:
                                   setMenuVisible(false, false);
                               }
                               return true;
-                          } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && rvChannels.hasFocus()) {
+                          } else if (code == KeyEvent.KEYCODE_DPAD_RIGHT && rvChannels.hasFocus() && mvPickMode == MV_PICK_NONE) {
                               int pos = getFocusedChannelPosition();
                               if (pos >= 0 && pos < filteredChannels.size()) {
                                   channelAdapter.openActionsAt(pos);
@@ -4009,6 +5516,7 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   hideSystemBars();
+                  updateSleepUi();
               }
 
               @Override
@@ -4022,6 +5530,10 @@ jobs:
               @Override
               protected void onStart() {
                   super.onStart();
+                  if (mvManager != null && mvManager.isActive()) {
+                      mvManager.resumeAfterStart();
+                      return;
+                  }
                   if (currentChannel != null && !storage.isLocked(storage.getSelectedSource(), currentChannel.id)) {
                       String baseUrl = (currentChannel.hasAudioTracks()
                               && activeCustomAudioIndex >= 0
@@ -4049,13 +5561,20 @@ jobs:
               protected void onStop() {
                   super.onStop();
                   dismissOptionDialog();
+                  okPending = false;
+                  okLongPressFired = false;
+                  uiHandler.removeCallbacks(okLongPressTask);
                   uiHandler.removeCallbacks(warmUpVlcTask);
                   uiHandler.removeCallbacks(showLoaderDelayedTask);
                   uiHandler.removeCallbacks(switchToVlcTask);
                   uiHandler.removeCallbacks(updateButtonsDelayedTask);
                   streamSniffer.cancel();
-                  playerController.release();
-                  vlcController.release();
+                  if (mvManager != null && mvManager.isActive()) {
+                      mvManager.releaseForStop();
+                  } else {
+                      playerController.release();
+                      vlcController.release();
+                  }
               }
 
               @Override
@@ -4065,11 +5584,17 @@ jobs:
                   repository.cancel();
                   streamSniffer.cancel();
                   uiHandler.removeCallbacksAndMessages(null);
+                  if (mvManager != null) mvManager.exit();
                   playerController.release();
                   vlcController.release();
               }
           }
           EOF
+
+
+
+
+
 
       - name: Create XML drawable, layout and theme files
         run: |
@@ -4169,97 +5694,6 @@ jobs:
           </selector>
           EOF
 
-          cat << 'EOF' > app/src/main/res/drawable/ic_move.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#FFFFFF"
-                  android:pathData="M12,2L8,6h3v5H6V8L2,12l4,4v-3h5v5H8l4,4 4,-4h-3v-5h5v3l4,-4 -4,-4v3h-5V6h3L12,2z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/drawable/ic_edit.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#FFFFFF"
-                  android:pathData="M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/drawable/ic_delete.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#F87171"
-                  android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/drawable/ic_heart_outline.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#FFFFFF"
-                  android:pathData="M16.5,3c-1.74,0 -3.41,0.81 -4.5,2.09C10.91,3.81 9.24,3 7.5,3 4.42,3 2,5.42 2,8.5c0,3.78 3.4,6.86 8.55,11.54L12,21.35l1.45,-1.32C18.6,15.36 22,12.28 22,8.5 22,5.42 19.58,3 16.5,3zM12.1,18.55l-0.1,0.1 -0.1,-0.1C7.14,14.24 4,11.39 4,8.5 4,6.5 5.5,5 7.5,5c1.54,0 3.04,0.99 3.57,2.36h1.87C13.46,5.99 14.96,5 16.5,5c2,0 3.5,1.5 3.5,3.5 0,2.89 -3.14,5.74 -7.9,10.05z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/drawable/ic_heart_filled.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#EF4444"
-                  android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/drawable/ic_lock_open.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#FFFFFF"
-                  android:pathData="M12,17c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM18,8h-1V6c0,-2.76 -2.24,-5 -5,-5 -2.28,0 -4.27,1.54 -4.84,3.75 -0.14,0.54 0.18,1.08 0.72,1.22 0.53,0.14 1.08,-0.18 1.22,-0.72C9.44,3.93 10.63,3 12,3c1.65,0 3,1.35 3,3v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM18,20H6V10h12v10z" />
-          </vector>
-          EOF
-
-          cat << 'EOF' > app/src/main/res/drawable/ic_lock_closed.xml
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="24dp"
-              android:height="24dp"
-              android:viewportWidth="24"
-              android:viewportHeight="24">
-              <path
-                  android:fillColor="#FBBF24"
-                  android:pathData="M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM12,17c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2zM15.1,8H8.9V6c0,-1.71 1.39,-3.1 3.1,-3.1 1.71,0 3.1,1.39 3.1,3.1v2z" />
-          </vector>
-          EOF
-
           cat << 'EOF' > app/src/main/res/drawable/bg_group_item.xml
           <?xml version="1.0" encoding="utf-8"?>
           <selector xmlns:android="http://schemas.android.com/apk/res/android">
@@ -4354,6 +5788,324 @@ jobs:
                   </shape>
               </item>
           </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_quick_bar.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"
+              android:shape="rectangle">
+              <solid android:color="#EB080C14" />
+              <stroke android:width="1dp" android:color="#2EFFFFFF" />
+              <corners android:radius="14dp" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_qb_btn.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#3D00B4D8" />
+                      <stroke android:width="2dp" android:color="#00E5FF" />
+                      <corners android:radius="10dp" />
+                  </shape>
+              </item>
+              <item android:state_pressed="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#33FFFFFF" />
+                      <stroke android:width="1dp" android:color="#FFFFFF" />
+                      <corners android:radius="10dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#14FFFFFF" />
+                      <stroke android:width="1dp" android:color="#1AFFFFFF" />
+                      <corners android:radius="10dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_history_item.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#F0132238" />
+                      <stroke android:width="2dp" android:color="#00E5FF" />
+                      <corners android:radius="10dp" />
+                  </shape>
+              </item>
+              <item android:state_pressed="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#CC1E293B" />
+                      <stroke android:width="1.5dp" android:color="#FFFFFF" />
+                      <corners android:radius="10dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#CC0F172A" />
+                      <stroke android:width="1dp" android:color="#2EFFFFFF" />
+                      <corners android:radius="10dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_mv_slot.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_activated="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#000000" />
+                      <stroke android:width="2.5dp" android:color="#00E5FF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#000000" />
+                      <stroke android:width="1dp" android:color="#33FFFFFF" />
+                      <corners android:radius="6dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_mv_menu_btn.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <selector xmlns:android="http://schemas.android.com/apk/res/android">
+              <item android:state_focused="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#3D00B4D8" />
+                      <stroke android:width="1.5dp" android:color="#00E5FF" />
+                      <corners android:radius="8dp" />
+                  </shape>
+              </item>
+              <item android:state_pressed="true">
+                  <shape android:shape="rectangle">
+                      <solid android:color="#33FFFFFF" />
+                      <corners android:radius="8dp" />
+                  </shape>
+              </item>
+              <item>
+                  <shape android:shape="rectangle">
+                      <solid android:color="#1AFFFFFF" />
+                      <stroke android:width="1dp" android:color="#22FFFFFF" />
+                      <corners android:radius="8dp" />
+                  </shape>
+              </item>
+          </selector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_move.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M12,2L8,6h3v5H6V8L2,12l4,4v-3h5v5H8l4,4 4,-4h-3v-5h5v3l4,-4 -4,-4v3h-5V6h3L12,2z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_edit.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_delete.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#F87171"
+                  android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_heart_outline.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M16.5,3c-1.74,0 -3.41,0.81 -4.5,2.09C10.91,3.81 9.24,3 7.5,3 4.42,3 2,5.42 2,8.5c0,3.78 3.4,6.86 8.55,11.54L12,21.35l1.45,-1.32C18.6,15.36 22,12.28 22,8.5 22,5.42 19.58,3 16.5,3zM12.1,18.55l-0.1,0.1 -0.1,-0.1C7.14,14.24 4,11.39 4,8.5 4,6.5 5.5,5 7.5,5c1.54,0 3.04,0.99 3.57,2.36h1.87C13.46,5.99 14.96,5 16.5,5c2,0 3.5,1.5 3.5,3.5 0,2.89 -3.14,5.74 -7.9,10.05z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_heart_filled.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#EF4444"
+                  android:pathData="M12,21.35l-1.45,-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78 -3.4,6.86 -8.55,11.54L12,21.35z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_lock_open.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M12,17c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM18,8h-1V6c0,-2.76 -2.24,-5 -5,-5 -2.28,0 -4.27,1.54 -4.84,3.75 -0.14,0.54 0.18,1.08 0.72,1.22 0.53,0.14 1.08,-0.18 1.22,-0.72C9.44,3.93 10.63,3 12,3c1.65,0 3,1.35 3,3v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM18,20H6V10h12v10z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_lock_closed.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FBBF24"
+                  android:pathData="M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM12,17c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2zM15.1,8H8.9V6c0,-1.71 1.39,-3.1 3.1,-3.1 1.71,0 3.1,1.39 3.1,3.1v2z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_volume_on.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#00E5FF"
+                  android:pathData="M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_volume_off.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#94A3B8"
+                  android:pathData="M16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v2.21l2.45,2.45c0.03,-0.2 0.05,-0.41 0.05,-0.63zM19,12c0,0.94 -0.2,1.82 -0.54,2.64l1.51,1.51C20.63,14.91 21,13.5 21,12c0,-4.28 -2.99,-7.86 -7,-8.77v2.06c2.89,0.86 5,3.54 5,6.71zM4.27,3L3,4.27 7.73,9H3v6h4l5,5v-6.73l4.25,4.25c-0.67,0.52 -1.42,0.93 -2.25,1.18v2.06c1.38,-0.31 2.63,-0.95 3.69,-1.81L19.73,21 21,19.73l-9,-9L4.27,3zM12,4L9.91,6.09 12,8.18V4z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_channels.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M3,13h2v-2H3v2zM3,17h2v-2H3v2zM3,9h2V7H3v2zM7,13h14v-2H7v2zM7,17h14v-2H7v2zM7,7v2h14V7H7z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_history.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M13,3c-4.97,0 -9,4.03 -9,9H1l3.89,3.89 0.07,0.14L9,12H6c0,-3.87 3.13,-7 7,-7s7,3.13 7,7 -3.13,7 -7,7c-1.93,0 -3.68,-0.79 -4.94,-2.06l-1.42,1.42C8.27,19.99 10.51,21 13,21c4.97,0 9,-4.03 9,-9s-4.03,-9 -9,-9zM12,8v5l4.28,2.54 0.72,-1.21 -3.5,-2.08V8H12z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_search.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5 16,5.91 13.09,3 9.5,3S3,5.91 3,9.5 5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19l-4.99,-5zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5 14,7.01 14,9.5 11.99,14 9.5,14z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_multiview.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M3,3v8h8V3H3zM9,9H5V5h4V9zM3,13v8h8v-8H3zM9,19H5v-4h4V19zM13,3v8h8V3H13zM19,9h-4V5h4V9zM13,13v8h8v-8H13zM19,19h-4v-4h4V19z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_pip.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M19,11h-8v6h8v-6zM23,19V4.98C23,3.88 22.1,3 21,3H3C1.9,3 1,3.88 1,4.98V19c0,1.1 0.9,2 2,2h18c1.1,0 2,-0.9 2,-2zM21,19.02H3V4.97h18v14.05z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_sleep.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M12.34,2.02C6.59,1.82 2,6.42 2,12c0,5.52 4.48,10 10,10 3.71,0 6.93,-2.02 8.66,-5.02 -7.51,-0.25 -12.09,-8.43 -8.32,-14.96z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_qb_audio.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z" />
+          </vector>
           EOF
 
           cat << 'EOF' > app/src/main/res/layout/dialog_options.xml
@@ -4760,6 +6512,152 @@ jobs:
           </LinearLayout>
           EOF
 
+          cat << 'EOF' > app/src/main/res/layout/item_history.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="160dp"
+              android:layout_height="68dp"
+              android:layout_marginEnd="8dp"
+              android:background="@drawable/bg_history_item"
+              android:clickable="true"
+              android:focusable="true"
+              android:gravity="center_vertical"
+              android:orientation="horizontal"
+              android:paddingStart="8dp"
+              android:paddingEnd="8dp">
+
+              <ImageView
+                  android:id="@+id/ivHistLogo"
+                  android:layout_width="40dp"
+                  android:layout_height="40dp"
+                  android:background="#1AFFFFFF"
+                  android:contentDescription="logo"
+                  android:padding="3dp"
+                  android:scaleType="fitCenter" />
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="8dp"
+                  android:layout_weight="1"
+                  android:orientation="vertical">
+
+                  <TextView
+                      android:id="@+id/tvHistTitle"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:ellipsize="end"
+                      android:maxLines="1"
+                      android:textColor="#F8FAFC"
+                      android:textSize="12sp"
+                      android:textStyle="bold" />
+
+                  <TextView
+                      android:id="@+id/tvHistGroup"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="2dp"
+                      android:ellipsize="end"
+                      android:maxLines="1"
+                      android:textColor="#94A3B8"
+                      android:textSize="10sp" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/item_mv_slot.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/bg_mv_slot"
+              android:clickable="true"
+              android:focusable="false"
+              android:padding="2.5dp">
+
+              <androidx.media3.ui.PlayerView
+                  android:id="@+id/mvPlayerView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  app:surface_type="texture_view"
+                  app:use_controller="false" />
+
+              <ProgressBar
+                  android:id="@+id/mvProgress"
+                  android:layout_width="30dp"
+                  android:layout_height="30dp"
+                  android:layout_gravity="center"
+                  android:indeterminateTint="#00E5FF"
+                  android:visibility="gone" />
+
+              <TextView
+                  android:id="@+id/mvErrorText"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center"
+                  android:background="#CC0A0E17"
+                  android:paddingStart="10dp"
+                  android:paddingTop="4dp"
+                  android:paddingEnd="10dp"
+                  android:paddingBottom="4dp"
+                  android:text="کەناڵ کار ناکەت"
+                  android:textColor="#F87171"
+                  android:textSize="12sp"
+                  android:textStyle="bold"
+                  android:visibility="gone" />
+
+              <FrameLayout
+                  android:id="@+id/mvPauseOverlay"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:background="#88000000"
+                  android:visibility="gone">
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="center"
+                      android:text="❚❚ PAUSED"
+                      android:textColor="#FFFFFF"
+                      android:textSize="14sp"
+                      android:textStyle="bold" />
+              </FrameLayout>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom"
+                  android:background="#B305070B"
+                  android:gravity="center_vertical"
+                  android:orientation="horizontal"
+                  android:paddingStart="8dp"
+                  android:paddingTop="4dp"
+                  android:paddingEnd="8dp"
+                  android:paddingBottom="4dp">
+
+                  <ImageView
+                      android:id="@+id/mvSpeakerIcon"
+                      android:layout_width="16dp"
+                      android:layout_height="16dp"
+                      android:contentDescription="audio"
+                      android:src="@drawable/ic_volume_off" />
+
+                  <TextView
+                      android:id="@+id/mvChannelName"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="6dp"
+                      android:layout_weight="1"
+                      android:ellipsize="end"
+                      android:maxLines="1"
+                      android:textColor="#F1F5F9"
+                      android:textSize="11sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF
+
           cat << 'EOF' > app/src/main/res/layout/item_channel.xml
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -4939,26 +6837,13 @@ jobs:
                   android:layout_width="match_parent"
                   android:layout_height="match_parent"
                   app:surface_type="surface_view"
-                  app:use_controller="false"></androidx.media3.ui.PlayerView>
+                  app:use_controller="false" />
 
               <org.videolan.libvlc.util.VLCVideoLayout
                   android:id="@+id/vlcVideoLayout"
                   android:layout_width="match_parent"
                   android:layout_height="match_parent"
                   android:visibility="gone" />
-
-              <FrameLayout
-                  android:id="@+id/loaderBox"
-                  android:layout_width="wrap_content"
-                  android:layout_height="wrap_content"
-                  android:layout_gravity="center"
-                  android:visibility="gone">
-
-                  <ProgressBar
-                      android:layout_width="38dp"
-                      android:layout_height="38dp"
-                      android:indeterminateTint="#EF233C" />
-              </FrameLayout>
 
               <LinearLayout
                   android:id="@+id/errorScreen"
@@ -4995,6 +6880,183 @@ jobs:
                       android:textSize="16sp" />
               </LinearLayout>
 
+              <!-- Multi-view Overlay (up to 4 simultaneous screens) -->
+              <FrameLayout
+                  android:id="@+id/multiViewOverlay"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:background="#FF05080F"
+                  android:visibility="gone">
+
+                  <FrameLayout
+                      android:id="@+id/mvContainer"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent" />
+
+                  <TextView
+                      android:id="@+id/mvHintText"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="top"
+                      android:gravity="center"
+                      android:text="OK: مێنیا شاشێ • ◄►▲▼: هەڵبژارتنا شاشێ • BACK: شاشەیا تەمام"
+                      android:textColor="#94A3B8"
+                      android:textSize="13sp"
+                      android:textStyle="bold"
+                      android:visibility="gone" />
+
+                  <FrameLayout
+                      android:id="@+id/mvMenuOverlay"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"
+                      android:background="#80000000"
+                      android:clickable="true"
+                      android:focusable="false"
+                      android:visibility="gone">
+
+                      <LinearLayout
+                          android:layout_width="270dp"
+                          android:layout_height="match_parent"
+                          android:layout_gravity="end"
+                          android:background="#F50B111E"
+                          android:clickable="true"
+                          android:focusable="false"
+                          android:orientation="vertical"
+                          android:padding="16dp">
+
+                          <TextView
+                              android:id="@+id/mvMenuTitle"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:ellipsize="end"
+                              android:maxLines="1"
+                              android:paddingBottom="10dp"
+                              android:text="Multi-view"
+                              android:textColor="#00E5FF"
+                              android:textSize="16sp"
+                              android:textStyle="bold" />
+
+                          <View
+                              android:layout_width="match_parent"
+                              android:layout_height="1dp"
+                              android:layout_marginBottom="12dp"
+                              android:background="#33FFFFFF" />
+
+                          <Button
+                              android:id="@+id/btnMvAdd"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:layout_marginBottom="8dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="+ زێدەکرنا شاشێ (Add screen)"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnMvSearchAdd"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:layout_marginBottom="8dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="لێگەڕین و زێدەکرن"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnMvChange"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:layout_marginBottom="8dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="گوهۆڕینا کەناڵی (Change)"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnMvPause"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:layout_marginBottom="8dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="راوەستاندن (Pause)"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnMvEnlarge"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:layout_marginBottom="8dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="مەزنکرنا شاشێ"
+                              android:textAllCaps="false"
+                              android:textColor="#FFFFFF"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnMvFull"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:layout_marginBottom="8dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="شاشەیا تەمام (Full screen)"
+                              android:textAllCaps="false"
+                              android:textColor="#86EFAC"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnMvRemove"
+                              android:layout_width="match_parent"
+                              android:layout_height="40dp"
+                              android:background="@drawable/bg_mv_menu_btn"
+                              android:focusable="true"
+                              android:gravity="start|center_vertical"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="لادانا ڤێ شاشێ (Remove)"
+                              android:textAllCaps="false"
+                              android:textColor="#F87171"
+                              android:textSize="12sp"
+                              android:textStyle="bold" />
+                      </LinearLayout>
+                  </FrameLayout>
+              </FrameLayout>
+
+              <!-- Standard Info Bar -->
               <LinearLayout
                   android:id="@+id/infoBar"
                   android:layout_width="match_parent"
@@ -5138,6 +7200,399 @@ jobs:
                       android:textStyle="bold" />
               </LinearLayout>
 
+              <!-- Quick Bar Overlay (Long-press OK ~0.8s) -->
+              <LinearLayout
+                  android:id="@+id/quickBarOverlay"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom"
+                  android:orientation="vertical"
+                  android:paddingStart="18dp"
+                  android:paddingEnd="18dp"
+                  android:paddingBottom="16dp"
+                  android:visibility="gone">
+
+                  <!-- History Strip directly above the Quick Bar -->
+                  <LinearLayout
+                      android:id="@+id/historyStrip"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginBottom="10dp"
+                      android:background="@drawable/bg_quick_bar"
+                      android:orientation="vertical"
+                      android:padding="12dp"
+                      android:visibility="gone">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginBottom="8dp"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal">
+
+                          <TextView
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:text="مێژووا سەحکرنێ (History)"
+                              android:textColor="#E2E8F0"
+                              android:textSize="13sp"
+                              android:textStyle="bold" />
+
+                          <Button
+                              android:id="@+id/btnClearHistory"
+                              android:layout_width="wrap_content"
+                              android:layout_height="30dp"
+                              android:background="@drawable/bg_info_btn"
+                              android:focusable="true"
+                              android:nextFocusDown="@+id/rvHistory"
+                              android:nextFocusUp="@+id/btnClearHistory"
+                              android:paddingStart="12dp"
+                              android:paddingEnd="12dp"
+                              android:text="پاقژکرن (Clear)"
+                              android:textAllCaps="false"
+                              android:textColor="#F87171"
+                              android:textSize="11sp"
+                              android:textStyle="bold" />
+                      </LinearLayout>
+
+                      <androidx.recyclerview.widget.RecyclerView
+                          android:id="@+id/rvHistory"
+                          android:layout_width="match_parent"
+                          android:layout_height="68dp"
+                          android:clipToPadding="false"
+                          android:nextFocusUp="@+id/btnClearHistory" />
+
+                      <TextView
+                          android:id="@+id/tvHistoryEmpty"
+                          android:layout_width="match_parent"
+                          android:layout_height="52dp"
+                          android:gravity="center"
+                          android:text="چ کەناڵ د مێژوویێ دا نینن"
+                          android:textColor="#94A3B8"
+                          android:textSize="13sp"
+                          android:visibility="gone" />
+                  </LinearLayout>
+
+                  <!-- Quick Bar Card -->
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:background="@drawable/bg_quick_bar"
+                      android:clickable="true"
+                      android:focusable="false"
+                      android:orientation="vertical"
+                      android:paddingStart="16dp"
+                      android:paddingTop="12dp"
+                      android:paddingEnd="16dp"
+                      android:paddingBottom="12dp">
+
+                      <!-- Top Info Row -->
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginBottom="10dp"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal">
+
+                          <ImageView
+                              android:id="@+id/ivQbLogo"
+                              android:layout_width="40dp"
+                              android:layout_height="40dp"
+                              android:background="#1AFFFFFF"
+                              android:contentDescription="logo"
+                              android:padding="4dp"
+                              android:scaleType="fitCenter" />
+
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_marginStart="12dp"
+                              android:layout_marginEnd="12dp"
+                              android:layout_weight="1"
+                              android:orientation="vertical">
+
+                              <TextView
+                                  android:id="@+id/tvQbName"
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:ellipsize="end"
+                                  android:maxLines="1"
+                                  android:text="کەناڵ"
+                                  android:textColor="#FFFFFF"
+                                  android:textSize="16sp"
+                                  android:textStyle="bold" />
+
+                              <TextView
+                                  android:id="@+id/tvQbGroup"
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:ellipsize="end"
+                                  android:maxLines="1"
+                                  android:textColor="#94A3B8"
+                                  android:textSize="12sp" />
+                          </LinearLayout>
+
+                          <TextView
+                              android:id="@+id/tvQbTime"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="00:00"
+                              android:textColor="#00E5FF"
+                              android:textSize="16sp"
+                              android:textStyle="bold" />
+                      </LinearLayout>
+
+                      <!-- Bottom Quick Action Buttons -->
+                      <HorizontalScrollView
+                          android:id="@+id/qbScrollView"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:fillViewport="true"
+                          android:scrollbars="none">
+
+                          <LinearLayout
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:gravity="center"
+                              android:orientation="horizontal">
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbChannels"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:layout_marginEnd="8dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbChannels"
+                                  android:nextFocusLeft="@+id/btnQbChannels"
+                                  android:nextFocusRight="@+id/btnQbHistory"
+                                  android:nextFocusUp="@+id/btnQbChannels"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="channels"
+                                      android:src="@drawable/ic_qb_channels" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:maxLines="1"
+                                      android:text="لیست"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbHistory"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:layout_marginEnd="8dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbHistory"
+                                  android:nextFocusLeft="@+id/btnQbChannels"
+                                  android:nextFocusRight="@+id/btnQbSearch"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="history"
+                                      android:src="@drawable/ic_qb_history" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:maxLines="1"
+                                      android:text="مێژوو"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbSearch"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:layout_marginEnd="8dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbSearch"
+                                  android:nextFocusLeft="@+id/btnQbHistory"
+                                  android:nextFocusRight="@+id/btnQbMultiview"
+                                  android:nextFocusUp="@+id/btnQbSearch"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="search"
+                                      android:src="@drawable/ic_qb_search" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:maxLines="1"
+                                      android:text="لێگەڕین"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbMultiview"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:layout_marginEnd="8dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbMultiview"
+                                  android:nextFocusLeft="@+id/btnQbSearch"
+                                  android:nextFocusRight="@+id/btnQbPip"
+                                  android:nextFocusUp="@+id/btnQbMultiview"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="multiview"
+                                      android:src="@drawable/ic_qb_multiview" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:maxLines="1"
+                                      android:text="Multiview"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbPip"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:layout_marginEnd="8dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbPip"
+                                  android:nextFocusLeft="@+id/btnQbMultiview"
+                                  android:nextFocusRight="@+id/btnQbSleep"
+                                  android:nextFocusUp="@+id/btnQbPip"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="pip"
+                                      android:src="@drawable/ic_qb_pip" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:maxLines="1"
+                                      android:text="PiP"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbSleep"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:layout_marginEnd="8dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbSleep"
+                                  android:nextFocusLeft="@+id/btnQbPip"
+                                  android:nextFocusRight="@+id/btnQbAudio"
+                                  android:nextFocusUp="@+id/btnQbSleep"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="sleep"
+                                      android:src="@drawable/ic_qb_sleep" />
+
+                                  <TextView
+                                      android:id="@+id/tvQbSleepLabel"
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:ellipsize="end"
+                                      android:maxLines="1"
+                                      android:text="خەوتن"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+
+                              <LinearLayout
+                                  android:id="@+id/btnQbAudio"
+                                  android:layout_width="96dp"
+                                  android:layout_height="64dp"
+                                  android:background="@drawable/bg_qb_btn"
+                                  android:clickable="true"
+                                  android:focusable="true"
+                                  android:gravity="center"
+                                  android:nextFocusDown="@+id/btnQbAudio"
+                                  android:nextFocusLeft="@+id/btnQbSleep"
+                                  android:nextFocusRight="@+id/btnQbAudio"
+                                  android:nextFocusUp="@+id/btnQbAudio"
+                                  android:orientation="vertical"
+                                  android:padding="6dp">
+
+                                  <ImageView
+                                      android:layout_width="22dp"
+                                      android:layout_height="22dp"
+                                      android:contentDescription="audio"
+                                      android:src="@drawable/ic_qb_audio" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:maxLines="1"
+                                      android:text="دەنگ"
+                                      android:textColor="#F8FAFC"
+                                      android:textSize="11sp"
+                                      android:textStyle="bold" />
+                              </LinearLayout>
+                          </LinearLayout>
+                      </HorizontalScrollView>
+                  </LinearLayout>
+              </LinearLayout>
+
+              <!-- Channels & Groups Drawer -->
               <LinearLayout
                   android:id="@+id/menuOverlay"
                   android:layout_width="wrap_content"
@@ -5169,7 +7624,7 @@ jobs:
                           android:layout_weight="1"
                           android:clipToPadding="false"
                           android:paddingTop="4dp"
-                          android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
+                          android:paddingBottom="4dp" />
 
                       <LinearLayout
                           android:layout_width="match_parent"
@@ -5300,6 +7755,18 @@ jobs:
                       </LinearLayout>
 
                       <TextView
+                          android:id="@+id/mvPickBanner"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:background="#3300B4D8"
+                          android:gravity="center"
+                          android:padding="6dp"
+                          android:textColor="#7DD3FC"
+                          android:textSize="11sp"
+                          android:textStyle="bold"
+                          android:visibility="gone" />
+
+                      <TextView
                           android:id="@+id/moveHintBar"
                           android:layout_width="match_parent"
                           android:layout_height="wrap_content"
@@ -5319,9 +7786,40 @@ jobs:
                           android:layout_weight="1"
                           android:clipToPadding="false"
                           android:paddingTop="4dp"
-                          android:paddingBottom="4dp"></androidx.recyclerview.widget.RecyclerView>
+                          android:paddingBottom="4dp" />
                   </LinearLayout>
               </LinearLayout>
+
+              <!-- Floating Sleep Timer Badge -->
+              <TextView
+                  android:id="@+id/tvSleepBadge"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="top|end"
+                  android:layout_margin="14dp"
+                  android:background="#CC0A0E17"
+                  android:paddingStart="10dp"
+                  android:paddingTop="4dp"
+                  android:paddingEnd="10dp"
+                  android:paddingBottom="4dp"
+                  android:textColor="#FBBF24"
+                  android:textSize="12sp"
+                  android:textStyle="bold"
+                  android:visibility="gone" />
+
+              <!-- Loader -->
+              <FrameLayout
+                  android:id="@+id/loaderBox"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center"
+                  android:visibility="gone">
+
+                  <ProgressBar
+                      android:layout_width="38dp"
+                      android:layout_height="38dp"
+                      android:indeterminateTint="#EF233C" />
+              </FrameLayout>
           </FrameLayout>
           EOF
 
