@@ -139,6 +139,8 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/stvplus/player/model/Channel.java
           package com.stvplus.player.model;
 
+          import java.util.Locale;
+
           public class Channel {
               public int id;
               public String name;
@@ -164,9 +166,33 @@ jobs:
               }
 
               public boolean isRadio() {
-                  String t = type == null ? "" : type.toLowerCase();
-                  String n = name == null ? "" : name.toLowerCase();
+                  String t = type == null ? "" : type.toLowerCase(Locale.ROOT);
+                  String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
                   return t.equals("radio") || t.equals("audio") || n.contains("radio") || n.contains("fm");
+              }
+
+              public boolean isSniff() {
+                  String t = type == null ? "" : type.trim().toLowerCase(Locale.ROOT);
+                  if (t.equals("sniff") || t.equals("extract") || t.equals("web") || t.equals("iframe")) {
+                      return true;
+                  }
+                  if (t.equals("hls") || t.equals("dash") || t.equals("shaka")
+                          || t.equals("mp4") || t.equals("radio") || t.equals("audio")) {
+                      return false;
+                  }
+                  String u = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+                  String path = u;
+                  int q = path.indexOf('?');
+                  if (q != -1) path = path.substring(0, q);
+                  int h = path.indexOf('#');
+                  if (h != -1) path = path.substring(0, h);
+                  if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4")
+                          || path.endsWith(".mkv") || path.endsWith(".ts") || path.endsWith(".flv")
+                          || path.endsWith(".aac") || path.endsWith(".mp3")) {
+                      return false;
+                  }
+                  return path.endsWith(".html") || path.endsWith(".htm")
+                          || u.contains("watchtv.php") || u.contains("watch_channel.php");
               }
           }
           EOF
@@ -463,6 +489,443 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/stvplus/player/player/StreamSniffer.java
+          package com.stvplus.player.player;
+
+          import android.annotation.SuppressLint;
+          import android.content.Context;
+          import android.graphics.Bitmap;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.webkit.CookieManager;
+          import android.webkit.JsPromptResult;
+          import android.webkit.JsResult;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import org.json.JSONArray;
+          import java.io.ByteArrayInputStream;
+          import java.util.HashMap;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.concurrent.atomic.AtomicBoolean;
+
+          public class StreamSniffer {
+              private static final long TIMEOUT_MS = 20_000L;
+
+              public static class SniffResult {
+                  public final String url;
+                  public final Map<String, String> headers;
+                  public final String userAgent;
+
+                  public SniffResult(String url, Map<String, String> headers, String userAgent) {
+                      this.url = url;
+                      this.headers = headers;
+                      this.userAgent = userAgent;
+                  }
+              }
+
+              public interface Callback {
+                  void onFound(SniffResult result);
+                  void onFailed(String reason);
+              }
+
+              private static final String[] AD_KEYWORDS = {
+                  "doubleclick", "googlesyndication", "google-analytics", "googletagmanager",
+                  "adservice", "adsystem", "ima3", "vast", "preroll", "popads", "popcash",
+                  "histats", "facebook.net", "cloudflareinsights", "yandex.ru/metrika"
+              };
+
+              private static final String[] ASSET_EXTS = {
+                  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+                  ".woff", ".woff2", ".ttf", ".eot", ".otf"
+              };
+
+              private static final String[] NON_STREAM_EXTS = {
+                  ".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico",
+                  ".woff", ".woff2", ".ttf", ".eot", ".otf", ".vtt", ".srt", ".ts", ".m4s",
+                  ".html", ".htm", ".json", ".xml"
+              };
+
+              private final Context context;
+              private final ViewGroup hostContainer;
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+              private final AtomicBoolean found = new AtomicBoolean(false);
+
+              private WebView activeWebView;
+              private Callback activeCallback;
+              private int activeToken = 0;
+
+              private volatile String initialUrl = "";
+              private volatile String currentPageUrl = "";
+              private volatile String activeUserAgent = "";
+
+              public StreamSniffer(Context context, ViewGroup hostContainer) {
+                  this.context = context.getApplicationContext();
+                  this.hostContainer = hostContainer;
+              }
+
+              public void sniff(final String pageUrl, final Callback callback) {
+                  runOnMain(() -> startSniffInternal(pageUrl, callback));
+              }
+
+              @SuppressLint({"SetJavaScriptEnabled", "NewApi"})
+              private void startSniffInternal(final String pageUrl, final Callback callback) {
+                  cleanupInternal();
+
+                  if (pageUrl == null || pageUrl.trim().isEmpty()) {
+                      if (callback != null) callback.onFailed("لینکێ ڤالایە");
+                      return;
+                  }
+
+                  final int token = ++activeToken;
+                  found.set(false);
+                  activeCallback = callback;
+                  initialUrl = pageUrl.trim();
+                  currentPageUrl = initialUrl;
+
+                  final WebView wv = new WebView(context);
+                  wv.setVisibility(View.INVISIBLE);
+                  wv.setFocusable(false);
+                  wv.setFocusableInTouchMode(false);
+
+                  WebSettings settings = wv.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setBlockNetworkImage(true);
+                  settings.setLoadsImagesAutomatically(false);
+                  settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+                  settings.setSupportMultipleWindows(false);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                  settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+
+                  String rawUa = settings.getUserAgentString();
+                  if (rawUa != null) {
+                      String cleanUa = rawUa.replace("; wv", "").replace("Version/4.0 ", "");
+                      if (!cleanUa.isEmpty()) settings.setUserAgentString(cleanUa);
+                  }
+                  activeUserAgent = settings.getUserAgentString();
+
+                  CookieManager cm = CookieManager.getInstance();
+                  cm.setAcceptCookie(true);
+                  cm.setAcceptThirdPartyCookies(wv, true);
+
+                  wv.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                          result.cancel();
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                          result.cancel();
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                          result.cancel();
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                          return false;
+                      }
+                  });
+
+                  wv.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                          if (token == activeToken && url != null && !url.equals("about:blank")) {
+                              currentPageUrl = url;
+                          }
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView view, String url) {
+                          if (token != activeToken || found.get()) return;
+                          if (url != null && !url.equals("about:blank")) currentPageUrl = url;
+                          scheduleScans(token);
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                          return shouldBlockTopNavigation(request.getUrl().toString());
+                      }
+
+                      @SuppressWarnings("deprecation")
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                          return shouldBlockTopNavigation(url);
+                      }
+
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                          if (token != activeToken || found.get()) return null;
+                          Uri uri = request.getUrl();
+                          if (uri == null) return null;
+                          String reqUrl = uri.toString();
+
+                          if (isStreamUrl(reqUrl)
+                                  && !reqUrl.equals(initialUrl)
+                                  && !isLikelyHtmlWrapper(reqUrl, request.isForMainFrame())) {
+                              Map<String, String> headers = buildHeaders(reqUrl, request.getRequestHeaders());
+                              deliverFound(token, new SniffResult(reqUrl, headers, activeUserAgent));
+                              return emptyResponse();
+                          }
+
+                          if (!request.isForMainFrame() && shouldBlockAsset(reqUrl)) {
+                              return emptyResponse();
+                          }
+                          return null;
+                      }
+                  });
+
+                  try {
+                      if (hostContainer != null) {
+                          hostContainer.addView(wv, new ViewGroup.LayoutParams(1, 1));
+                      }
+                  } catch (Exception ignored) { }
+
+                  activeWebView = wv;
+                  wv.loadUrl(initialUrl);
+                  scheduleScans(token);
+
+                  mainHandler.postDelayed(() -> {
+                      if (token != activeToken || !found.compareAndSet(false, true)) return;
+                      Callback cb = activeCallback;
+                      cleanupInternal();
+                      if (cb != null) cb.onFailed("دەم ب دوماهی هات (Timeout)");
+                  }, TIMEOUT_MS);
+              }
+
+              private void scheduleScans(final int token) {
+                  long[] delays = {1200L, 3000L, 5500L, 9000L};
+                  for (int i = 0; i < delays.length; i++) {
+                      final boolean allowRegex = i >= 1;
+                      mainHandler.postDelayed(() -> {
+                          if (token != activeToken || found.get() || activeWebView == null) return;
+                          autoTriggerAndScan(token, allowRegex);
+                      }, delays[i]);
+                  }
+              }
+
+              private void autoTriggerAndScan(final int token, final boolean allowHtmlRegex) {
+                  String js = "(function(){"
+                          + "var m=document.querySelectorAll('video,audio');"
+                          + "for(var i=0;i<m.length;i++){try{m[i].muted=true;m[i].volume=0;"
+                          + "if(m[i].tagName==='VIDEO'){var s=m[i].currentSrc||m[i].src||'';"
+                          + "if(s&&(s.indexOf('.m3u8')>-1||s.indexOf('.mpd')>-1)){return s;}}"
+                          + "var p=m[i].play();if(p&&p.catch)p.catch(function(){});}catch(e){}}"
+                          + "var src=document.querySelectorAll('video source,source');"
+                          + "for(var j=0;j<src.length;j++){try{var u=src[j].src||'';"
+                          + "if(u&&(u.indexOf('.m3u8')>-1||u.indexOf('.mpd')>-1)){return u;}}catch(e){}}"
+                          + "var sels=['.vjs-big-play-button','.jw-display-icon-container','.jw-icon-display',"
+                          + "'.plyr__control--overlaid','.play-btn','.play-button','.btn-play','#play','[data-play]'];"
+                          + "for(var k=0;k<sels.length;k++){var el=document.querySelector(sels[k]);"
+                          + "if(el){try{el.click();}catch(e){}}}"
+                          + (allowHtmlRegex
+                              ? "var h=(document.documentElement?document.documentElement.innerHTML:'')"
+                                + ".split('\\\\/').join('/').split('\\\\u0026').join('&');"
+                                + "var rx=/https?:\\/\\/[^\"'<>\\s\\\\]+\\.(?:m3u8|mpd)(?:\\?[^\"'<>\\s\\\\]*)?/ig;"
+                                + "var r=h.match(rx);"
+                                + "if(r){for(var n=0;n<r.length;n++){"
+                                + "if(r[n].indexOf('doubleclick')===-1&&r[n].indexOf('googlesyndication')===-1"
+                                + "&&r[n].indexOf('preroll')===-1){return r[n];}}}"
+                              : "")
+                          + "return '';"
+                          + "})();";
+
+                  try {
+                      activeWebView.evaluateJavascript(js, value -> {
+                          if (token != activeToken || found.get() || value == null || "null".equals(value)) return;
+                          try {
+                              String extracted = new JSONArray("[" + value + "]").optString(0, "").trim();
+                              if (isStreamUrl(extracted)
+                                      && !extracted.equals(initialUrl)
+                                      && !isLikelyHtmlWrapper(extracted, false)) {
+                                  Map<String, String> headers = buildHeaders(extracted, null);
+                                  deliverFound(token, new SniffResult(extracted, headers, activeUserAgent));
+                              }
+                          } catch (Exception ignored) { }
+                      });
+                  } catch (Exception ignored) { }
+              }
+
+              private Map<String, String> buildHeaders(String streamUrl, Map<String, String> reqHeaders) {
+                  Map<String, String> out = new HashMap<>();
+                  String referer = "";
+                  String origin = "";
+
+                  if (reqHeaders != null) {
+                      for (Map.Entry<String, String> entry : reqHeaders.entrySet()) {
+                          String k = entry.getKey() == null ? "" : entry.getKey().toLowerCase(Locale.ROOT);
+                          String v = entry.getValue() == null ? "" : entry.getValue().trim();
+                          if (v.isEmpty()) continue;
+                          if (k.equals("referer")) referer = v;
+                          else if (k.equals("origin")) origin = v;
+                      }
+                  }
+
+                  if (referer.isEmpty()) referer = currentPageUrl;
+                  if (origin.isEmpty() && !referer.isEmpty()) origin = extractOrigin(referer);
+
+                  if (!referer.isEmpty()) out.put("Referer", referer);
+                  if (!origin.isEmpty()) out.put("Origin", origin);
+
+                  try {
+                      CookieManager cm = CookieManager.getInstance();
+                      String cookie = cm.getCookie(streamUrl);
+                      if (cookie == null || cookie.trim().isEmpty()) {
+                          cookie = cm.getCookie(currentPageUrl);
+                      }
+                      if (cookie != null && !cookie.trim().isEmpty()) {
+                          out.put("Cookie", cookie.trim());
+                      }
+                  } catch (Exception ignored) { }
+
+                  return out;
+              }
+
+              private String extractOrigin(String url) {
+                  try {
+                      Uri uri = Uri.parse(url);
+                      String scheme = uri.getScheme();
+                      String host = uri.getHost();
+                      if (scheme == null || host == null) return "";
+                      int port = uri.getPort();
+                      if (port != -1 && !((scheme.equals("http") && port == 80) || (scheme.equals("https") && port == 443))) {
+                          return scheme + "://" + host + ":" + port;
+                      }
+                      return scheme + "://" + host;
+                  } catch (Exception e) {
+                      return "";
+                  }
+              }
+
+              private boolean shouldBlockTopNavigation(String rawUrl) {
+                  if (rawUrl == null || rawUrl.isEmpty()) return true;
+                  String lower = rawUrl.toLowerCase(Locale.ROOT);
+                  if (!lower.startsWith("http://") && !lower.startsWith("https://")) return true;
+                  for (String bad : AD_KEYWORDS) {
+                      if (lower.contains(bad)) return true;
+                  }
+                  return false;
+              }
+
+              private boolean shouldBlockAsset(String rawUrl) {
+                  if (rawUrl == null || rawUrl.isEmpty()) return false;
+                  String lower = rawUrl.toLowerCase(Locale.ROOT);
+                  for (String bad : AD_KEYWORDS) {
+                      if (lower.contains(bad)) return true;
+                  }
+                  String path = stripQuery(lower);
+                  for (String ext : ASSET_EXTS) {
+                      if (path.endsWith(ext)) return true;
+                  }
+                  return false;
+              }
+
+              private boolean isLikelyHtmlWrapper(String rawUrl, boolean isMainFrame) {
+                  String lower = rawUrl.toLowerCase(Locale.ROOT);
+                  String path = stripQuery(lower);
+                  if (isMainFrame && !path.endsWith(".m3u8") && !path.endsWith(".mpd") && !path.endsWith(".m3u")) {
+                      return true;
+                  }
+                  return path.endsWith(".php")
+                          && (lower.contains("watch") || lower.contains("embed") || lower.contains("player"))
+                          && !lower.contains("format=m3u8")
+                          && !lower.contains("mpegurl");
+              }
+
+              private boolean isStreamUrl(String rawUrl) {
+                  if (rawUrl == null || rawUrl.isEmpty()) return false;
+                  String lower = rawUrl.trim().toLowerCase(Locale.ROOT);
+                  if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false;
+                  for (String bad : AD_KEYWORDS) {
+                      if (lower.contains(bad)) return false;
+                  }
+                  String path = stripQuery(lower);
+                  for (String ext : NON_STREAM_EXTS) {
+                      if (path.endsWith(ext)) return false;
+                  }
+                  return path.endsWith(".m3u8")
+                          || path.endsWith(".mpd")
+                          || path.endsWith(".m3u")
+                          || lower.contains(".m3u8")
+                          || lower.contains(".mpd")
+                          || lower.contains("format=m3u8")
+                          || lower.contains("mpegurl");
+              }
+
+              private String stripQuery(String lower) {
+                  String path = lower;
+                  int q = path.indexOf('?');
+                  if (q != -1) path = path.substring(0, q);
+                  int h = path.indexOf('#');
+                  if (h != -1) path = path.substring(0, h);
+                  return path;
+              }
+
+              private WebResourceResponse emptyResponse() {
+                  return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+              }
+
+              private void deliverFound(final int token, final SniffResult result) {
+                  if (!found.compareAndSet(false, true)) return;
+                  runOnMain(() -> {
+                      if (token != activeToken) return;
+                      Callback cb = activeCallback;
+                      cleanupInternal();
+                      if (cb != null) cb.onFound(result);
+                  });
+              }
+
+              public void cancel() {
+                  runOnMain(() -> {
+                      activeToken++;
+                      found.set(true);
+                      cleanupInternal();
+                  });
+              }
+
+              private void cleanupInternal() {
+                  mainHandler.removeCallbacksAndMessages(null);
+                  activeCallback = null;
+                  if (activeWebView != null) {
+                      final WebView wv = activeWebView;
+                      activeWebView = null;
+                      try {
+                          wv.stopLoading();
+                          wv.setWebChromeClient(null);
+                          wv.setWebViewClient(new WebViewClient());
+                          wv.loadUrl("about:blank");
+                          wv.clearHistory();
+                          if (wv.getParent() instanceof ViewGroup) {
+                              ((ViewGroup) wv.getParent()).removeView(wv);
+                          }
+                          wv.destroy();
+                      } catch (Exception ignored) { }
+                  }
+              }
+
+              private void runOnMain(Runnable r) {
+                  if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+                  else mainHandler.post(r);
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/stvplus/player/player/PlayerController.java
           package com.stvplus.player.player;
 
@@ -498,6 +961,7 @@ jobs:
           import org.json.JSONObject;
           import java.nio.charset.StandardCharsets;
           import java.util.HashMap;
+          import java.util.Locale;
           import java.util.Map;
 
           @OptIn(markerClass = UnstableApi.class)
@@ -507,7 +971,7 @@ jobs:
               public interface Callback {
                   void onBuffering();
                   void onReady();
-                  void onError(String reason);
+                  void onError(int errorCode, String reason);
                   void onVideoSize(int width, int height);
                   void onCodecInfo(String codecSummary);
               }
@@ -528,12 +992,7 @@ jobs:
                   if (player != null) return;
 
                   DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                          .setBufferDurationsMs(
-                                  15_000,
-                                  30_000,
-                                  1_500,
-                                  3_000
-                          )
+                          .setBufferDurationsMs(15_000, 30_000, 1_500, 3_000)
                           .setPrioritizeTimeOverSizeThresholds(true)
                           .build();
 
@@ -581,7 +1040,7 @@ jobs:
 
                       @Override
                       public void onPlayerError(@NonNull PlaybackException error) {
-                          callback.onError(error.getErrorCodeName());
+                          callback.onError(error.errorCode, error.getErrorCodeName());
                       }
                   });
 
@@ -590,19 +1049,37 @@ jobs:
               }
 
               public void play(Channel ch) {
-                  if (ch == null || ch.url == null || ch.url.trim().isEmpty()) {
-                      callback.onError("INVALID_URL");
+                  if (ch == null) {
+                      callback.onError(-1, "INVALID_URL");
+                      return;
+                  }
+                  playWithHeaders(ch, ch.url, null, null);
+              }
+
+              public void playWithHeaders(Channel ch, String streamUrl, Map<String, String> extraHeaders, String customUserAgent) {
+                  if (ch == null || streamUrl == null || streamUrl.trim().isEmpty()) {
+                      callback.onError(-1, "INVALID_URL");
                       return;
                   }
                   ensurePlayer();
                   callback.onBuffering();
 
                   Map<String, String> headers = new HashMap<>();
+                  if (extraHeaders != null) {
+                      headers.putAll(extraHeaders);
+                  }
                   if (ch.referer != null && !ch.referer.trim().isEmpty()) {
                       headers.put("Referer", ch.referer.trim());
                   }
-                  String ua = (ch.userAgent != null && !ch.userAgent.trim().isEmpty())
-                          ? ch.userAgent.trim() : DEFAULT_USER_AGENT;
+
+                  String ua;
+                  if (ch.userAgent != null && !ch.userAgent.trim().isEmpty()) {
+                      ua = ch.userAgent.trim();
+                  } else if (customUserAgent != null && !customUserAgent.trim().isEmpty()) {
+                      ua = customUserAgent.trim();
+                  } else {
+                      ua = DEFAULT_USER_AGENT;
+                  }
 
                   DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                           .setUserAgent(ua)
@@ -616,13 +1093,14 @@ jobs:
                       drmManager = buildClearKeyManager(ch.drmKeyId, ch.drmKey);
                   }
 
-                  String url = ch.url.trim();
-                  String lowerUrl = url.toLowerCase();
-                  String type = ch.type == null ? "" : ch.type.trim().toLowerCase();
+                  String url = streamUrl.trim();
+                  String lowerUrl = url.toLowerCase(Locale.ROOT);
+                  String type = ch.type == null ? "" : ch.type.trim().toLowerCase(Locale.ROOT);
 
                   boolean isDash = type.equals("dash") || type.equals("shaka")
                           || lowerUrl.contains(".mpd") || (ch.hasClearKey() && !lowerUrl.contains(".m3u8"));
-                  boolean isHls = type.equals("hls") || lowerUrl.contains(".m3u8");
+                  boolean isHls = type.equals("hls") || lowerUrl.contains(".m3u8")
+                          || lowerUrl.contains("format=m3u8") || lowerUrl.contains("mpegurl");
 
                   MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
                   MediaSource mediaSource;
@@ -647,6 +1125,13 @@ jobs:
                   player.setMediaSource(mediaSource);
                   player.prepare();
                   player.setPlayWhenReady(true);
+              }
+
+              public void stop() {
+                  if (player != null) {
+                      player.stop();
+                      player.clearMediaItems();
+                  }
               }
 
               private DrmSessionManager buildClearKeyManager(String keyId, String key) {
@@ -925,6 +1410,7 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
           import androidx.appcompat.app.AppCompatActivity;
+          import androidx.media3.common.PlaybackException;
           import androidx.media3.ui.PlayerView;
           import androidx.recyclerview.widget.LinearLayoutManager;
           import androidx.recyclerview.widget.RecyclerView;
@@ -933,6 +1419,7 @@ jobs:
           import com.stvplus.player.data.StorageManager;
           import com.stvplus.player.model.Channel;
           import com.stvplus.player.player.PlayerController;
+          import com.stvplus.player.player.StreamSniffer;
           import com.stvplus.player.ui.ChannelAdapter;
           import com.stvplus.player.ui.GroupAdapter;
           import java.util.ArrayList;
@@ -947,6 +1434,7 @@ jobs:
               private StorageManager storage;
               private ChannelRepository repository;
               private PlayerController playerController;
+              private StreamSniffer streamSniffer;
 
               private View loaderBox, errorScreen, infoBar, menuOverlay, colGroups;
               private TextView tvLoader, tvIbName, tvIbRes, tvIbCodec;
@@ -963,6 +1451,7 @@ jobs:
               private String selectedGroup = GRP_ALL;
               private Channel currentChannel = null;
               private int currentPlayIndex = -1;
+              private boolean sniffFallbackTried = false;
 
               private final Handler uiHandler = new Handler(Looper.getMainLooper());
               private final Runnable hideInfoBarTask = () -> infoBar.setVisibility(View.GONE);
@@ -979,6 +1468,7 @@ jobs:
                   selectedGroup = storage.getLastGroupName();
 
                   bindViews();
+                  streamSniffer = new StreamSniffer(this, findViewById(R.id.rootContainer));
                   setupPlayer();
                   setupAdapters();
                   setupListeners();
@@ -1019,12 +1509,22 @@ jobs:
 
                       @Override
                       public void onReady() {
+                          if (isFinishing() || isDestroyed()) return;
                           loaderBox.setVisibility(View.GONE);
                           errorScreen.setVisibility(View.GONE);
                       }
 
                       @Override
-                      public void onError(String reason) {
+                      public void onError(int errorCode, String reason) {
+                          if (isFinishing() || isDestroyed()) return;
+                          if (currentChannel != null
+                                  && !sniffFallbackTried
+                                  && !currentChannel.isSniff()
+                                  && errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
+                              sniffFallbackTried = true;
+                              startSniffAndPlay(currentChannel);
+                              return;
+                          }
                           loaderBox.setVisibility(View.GONE);
                           errorScreen.setVisibility(View.VISIBLE);
                           Toast.makeText(MainActivity.this, "کەناڵ کار ناکەت: " + reason, Toast.LENGTH_SHORT).show();
@@ -1199,7 +1699,12 @@ jobs:
               private void playChannel(Channel ch, int index) {
                   currentChannel = ch;
                   currentPlayIndex = index;
+                  sniffFallbackTried = false;
                   storage.setLastChannelId(ch.id);
+
+                  streamSniffer.cancel();
+                  playerController.stop();
+
                   tvLoader.setText("لۆدینگ " + ch.name + "...");
                   tvIbName.setText(ch.name);
                   tvIbRes.setText("---");
@@ -1215,7 +1720,35 @@ jobs:
 
                   channelAdapter.setPlayingId(ch.id);
                   showInfoBarTemp();
-                  playerController.play(ch);
+
+                  if (ch.isSniff()) {
+                      startSniffAndPlay(ch);
+                  } else {
+                      playerController.play(ch);
+                  }
+              }
+
+              private void startSniffAndPlay(Channel ch) {
+                  errorScreen.setVisibility(View.GONE);
+                  loaderBox.setVisibility(View.VISIBLE);
+                  tvLoader.setText("دەرهێنانا لینکێ " + ch.name + "...");
+
+                  streamSniffer.sniff(ch.url, new StreamSniffer.Callback() {
+                      @Override
+                      public void onFound(StreamSniffer.SniffResult result) {
+                          if (isFinishing() || isDestroyed() || currentChannel != ch) return;
+                          tvLoader.setText("لۆدینگ " + ch.name + "...");
+                          playerController.playWithHeaders(ch, result.url, result.headers, result.userAgent);
+                      }
+
+                      @Override
+                      public void onFailed(String reason) {
+                          if (isFinishing() || isDestroyed() || currentChannel != ch) return;
+                          loaderBox.setVisibility(View.GONE);
+                          errorScreen.setVisibility(View.VISIBLE);
+                          Toast.makeText(MainActivity.this, "لینک نەهاتە دیتن: " + reason, Toast.LENGTH_SHORT).show();
+                      }
+                  });
               }
 
               private void setMenuVisible(boolean show, boolean showGroups) {
@@ -1310,13 +1843,18 @@ jobs:
               protected void onStart() {
                   super.onStart();
                   if (currentChannel != null) {
-                      playerController.play(currentChannel);
+                      if (currentChannel.isSniff()) {
+                          startSniffAndPlay(currentChannel);
+                      } else {
+                          playerController.play(currentChannel);
+                      }
                   }
               }
 
               @Override
               protected void onStop() {
                   super.onStop();
+                  streamSniffer.cancel();
                   playerController.release();
               }
 
@@ -1324,6 +1862,7 @@ jobs:
               protected void onDestroy() {
                   super.onDestroy();
                   repository.cancel();
+                  streamSniffer.cancel();
                   uiHandler.removeCallbacksAndMessages(null);
                   playerController.release();
               }
