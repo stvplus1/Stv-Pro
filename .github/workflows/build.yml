@@ -8251,36 +8251,43 @@ jobs:
       - name: Set Series JSON URL
         run: |
           python3 - << 'PY'
-          import os, re, sys
+          import glob, re, sys
 
           url = "https://gist.githubusercontent.com/stvplus1/e74952cff0c8c6ce1699923db339eb0f/raw/670c33234ccc424a03030af508ccef167e0319b6/movies.json"
-          repo = "app/src/main/java/com/stvplus/player/VodRepository.java"
-          s = open(repo, "r", encoding="utf-8").read()
+          java_files = sorted(glob.glob("app/src/main/java/**/*.java", recursive=True))
+          print("JAVA FILES:", java_files)
 
-          s_new, n = re.subn(
-              r'(SERIES_URL\s*=\s*")[^"]*(")',
-              lambda m: m.group(1) + url + m.group(2),
-              s,
-              count=1,
-          )
-          if n == 0:
-              sys.exit("ERROR: SERIES_URL not found in VodRepository.java")
+          updated = []
+          for fp in java_files:
+              s = open(fp, "r", encoding="utf-8").read()
+              s_new, n = re.subn(
+                  r'(SERIES_URL\s*=\s*")[^"]*(")',
+                  lambda m: m.group(1) + url + m.group(2),
+                  s,
+              )
+              if n > 0:
+                  open(fp, "w", encoding="utf-8").write(s_new)
+                  updated.append((fp, n))
+                  print(f"OK: SERIES_URL updated ({n}x) in {fp}")
+                  keys = ["episodes", "urlPrefix", "urlSuffix", "subPrefix", "subSuffix", "seasons", "episodesCount", "group", "userAgent"]
+                  print("FIELDS:", {k: (k in s_new) for k in keys})
 
-          open(repo, "w", encoding="utf-8").write(s_new)
-          print("OK: SERIES_URL updated ->", url)
+          if not updated:
+              print("SERIES_URL not found; searching for movies1.json / SERIES / MOVIES_URL:")
+              for fp in java_files:
+                  for i, line in enumerate(open(fp, "r", encoding="utf-8").read().splitlines(), 1):
+                      if "movies1.json" in line or "SERIES" in line or "MOVIES_URL" in line or "gist.github" in line:
+                          print(f"  {fp}:{i}: {line.strip()}")
+              sys.exit("ERROR: SERIES_URL not found in any Java file")
 
-          keys = ["episodes", "urlPrefix", "urlSuffix", "subPrefix", "subSuffix", "seasons", "episodesCount", "group", "userAgent"]
-          print("FIELDS IN VodRepository:", {k: (k in s_new) for k in keys})
-
-          vp = "app/src/main/java/com/stvplus/player/VodPlayerActivity.java"
-          if os.path.exists(vp):
+          vp = next((f for f in java_files if f.endswith("/VodPlayerActivity.java")), None)
+          if vp:
               vt = open(vp, "r", encoding="utf-8").read()
               print("VodPlayer subPrefix/useSubs:", "subPrefix" in vt, "useSubs" in vt)
               for i, line in enumerate(vt.splitlines(), 1):
                   if "isSeries" in line and ("sub" in line.lower() or "useSubs" in line):
                       print(f"VP {i}: {line}")
           PY
-
 
 
           
