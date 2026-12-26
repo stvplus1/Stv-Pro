@@ -8297,98 +8297,199 @@ jobs:
 
 
 
+      
       - name: Hide channel URL in edit dialog
         run: |
-          python3 - << 'PY'
-          import glob, re, sys
+          python3 -u - << 'PY'
+          import glob, os, re, sys, xml.etree.ElementTree as ET
 
-          keys = ["تعدیلکرنا کەناڵی", "لینکا پەخشی"]
+          xml_path = "app/src/main/res/layout/dialog_edit_channel.xml"
+          if not os.path.exists(xml_path):
+              sys.exit("ERROR: " + xml_path + " not found")
+
+          xml_text = open(xml_path, "r", encoding="utf-8").read()
+          root = ET.fromstring(xml_text)
+          NS = "{http://schemas.android.com/apk/res/android}"
+          def attr(el, k):
+              return el.attrib.get(NS + k, "")
+
+          edit_fields = []
+          prev_text = ""
+          for el in root.iter():
+              tag = el.tag.split("}")[-1].split(".")[-1]
+              if tag == "TextView":
+                  prev_text = attr(el, "text")
+              elif "EditText" in tag or tag == "AutoCompleteTextView":
+                  rid = attr(el, "id").split("/")[-1]
+                  edit_fields.append((rid, attr(el, "hint"), attr(el, "inputType"), prev_text))
+                  prev_text = ""
+
+          print("EDIT FIELDS IN XML:", edit_fields)
+          url_ids = []
+          for rid, hint, itype, ptxt in edit_fields:
+              combined = (hint + " " + ptxt).lower()
+              if (
+                  any(k in rid.lower() for k in ("url", "link", "stream"))
+                  or "uri" in itype.lower()
+                  or any(k in combined for k in ("http", "url", "link", "لینک", "پەخش"))
+              ):
+                  if rid:
+                      url_ids.append(rid)
+
+          if not url_ids:
+              print("=== FULL dialog_edit_channel.xml ===")
+              for i, ln in enumerate(xml_text.splitlines(), 1):
+                  print(f"{i:3d}: {ln}")
+              sys.exit("ERROR: Could not identify URL EditText ID in dialog_edit_channel.xml")
+
+          print("URL IDS:", url_ids)
+
+          def find_call_end(text, open_idx):
+              depth, i, in_str, esc = 0, open_idx, None, False
+              while i < len(text):
+                  ch = text[i]
+                  if in_str:
+                      if esc:
+                          esc = False
+                      elif ch == "\\":
+                          esc = True
+                      elif ch == in_str:
+                          in_str = None
+                  else:
+                      if ch in ('"', "'"):
+                          in_str = ch
+                      elif ch == "(":
+                          depth += 1
+                      elif ch == ")":
+                          depth -= 1
+                          if depth == 0:
+                              return i
+                  i += 1
+              return -1
+
+          def find_method_block(text, pos):
+              blocks, stack = [], []
+              i, in_str, esc = 0, None, False
+              while i < len(text):
+                  ch = text[i]
+                  if in_str:
+                      if esc:
+                          esc = False
+                      elif ch == "\\":
+                          esc = True
+                      elif ch == in_str:
+                          in_str = None
+                  else:
+                      if ch in ('"', "'"):
+                          in_str = ch
+                      elif ch == "/" and i + 1 < len(text) and text[i + 1] == "/":
+                          nl = text.find("\n", i)
+                          i = len(text) if nl == -1 else nl
+                      elif ch == "/" and i + 1 < len(text) and text[i + 1] == "*":
+                          cl = text.find("*/", i + 2)
+                          i = len(text) if cl == -1 else cl + 1
+                      elif ch == "{":
+                          stack.append(i)
+                      elif ch == "}":
+                          if stack:
+                              start = stack.pop()
+                              if start < pos < i:
+                                  blocks.append((len(stack), start, i + 1))
+                  i += 1
+              for d, s, e in blocks:
+                  if d == 1:
+                      return s, e
+              return blocks[0][1:] if blocks else (0, len(text))
+
           java_files = sorted(glob.glob("app/src/main/java/**/*.java", recursive=True))
-          xml_files = sorted(glob.glob("app/src/main/res/**/*.xml", recursive=True))
-          dialog_files = []
+          patched, already, found_ref = 0, 0, False
 
           for fp in java_files:
-              lines = open(fp, "r", encoding="utf-8").read().splitlines()
-              hits = [i for i, l in enumerate(lines) if any(k in l for k in keys)]
-              if not hits:
-                  continue
-              dialog_files.append(fp)
-              print(f"=== JAVA: {fp} ===")
-              ranges = []
-              for h in hits:
-                  a, b = max(0, h - 5), min(len(lines), h + 45)
-                  if ranges and a <= ranges[-1][1]:
-                      ranges[-1] = (ranges[-1][0], max(ranges[-1][1], b))
-                  else:
-                      ranges.append((a, b))
-              for a, b in ranges:
-                  print(f"--- lines {a + 1}-{b} ---")
-                  for i in range(a, b):
-                      print(f"{i + 1:4d}: {lines[i]}")
-
-          for fp in xml_files:
-              lines = open(fp, "r", encoding="utf-8").read().splitlines()
-              hits = [i for i, l in enumerate(lines) if any(k in l for k in keys)]
-              if not hits:
-                  continue
-              print(f"=== XML: {fp} ===")
-              for h in hits:
-                  a, b = max(0, h - 3), min(len(lines), h + 15)
-                  for i in range(a, b):
-                      print(f"{i + 1:4d}: {lines[i]}")
-
-          pat = re.compile(
-              r"([ \t]*)(\b[A-Za-z_][A-Za-z0-9_]*\b)\s*\.setText\(\s*(?!\"\"\s*\))([^;\n]+?)\s*\)\s*;"
-          )
-          patched = 0
-          for fp in dialog_files:
               text = open(fp, "r", encoding="utf-8").read()
-              idx = text.find("تعدیلکرنا کەناڵی")
-              if idx == -1:
-                  idx = text.find("لینکا پەخشی")
-              start = max(0, idx - 3500)
-              end = min(len(text), idx + 9000)
-              chunk = text[start:end]
+              if "R.layout.dialog_edit_channel" not in text:
+                  continue
+              found_ref = True
+              print("FOUND REF IN:", fp)
+              new_text = text
+              offset = 0
+              for rm in list(re.finditer(r"R\.layout\.dialog_edit_channel\b", text)):
+                  pos = rm.start() + offset
+                  b_start, b_end = find_method_block(new_text, pos)
+                  scope = new_text[b_start:b_end]
+                  vars_found = []
+                  for uid in url_ids:
+                      vp = re.compile(
+                          r"(?m)(?:^|[;{}])[ \t]*(?:final[ \t]+)?(?:[A-Za-z_][\w.]*[ \t]+)?([A-Za-z_]\w*)[ \t]*=[ \t]*"
+                          r"(?:\([ \t]*[A-Za-z_][\w.]*[ \t]*\)[ \t]*)?"
+                          r"(?:[A-Za-z_][\w.]*[ \t]*\.[ \t]*)?"
+                          r"findViewById\([ \t]*R\.id\." + re.escape(uid) + r"[ \t]*\)[ \t]*;"
+                      )
+                      for vm in vp.finditer(scope):
+                          vname = vm.group(1)
+                          if vname not in vars_found:
+                              vars_found.append(vname)
+                  print("  URL VARS:", vars_found)
+                  if not vars_found:
+                      continue
+                  edits = []
+                  for vname in vars_found:
+                      sp = re.compile(r"\b" + re.escape(vname) + r"\s*\.\s*setText\s*\(")
+                      for sm in sp.finditer(scope):
+                          op = sm.end() - 1
+                          cp = find_call_end(scope, op)
+                          if cp == -1:
+                              continue
+                          semi = re.match(r"\s*;", scope[cp + 1:])
+                          if not semi:
+                              continue
+                          end_stmt = cp + 1 + semi.end()
+                          arg = scope[op + 1:cp].strip()
+                          if arg == '""':
+                              continue
+                          if "PasswordTransformationMethod" in scope[end_stmt:end_stmt + 360]:
+                              already += 1
+                              continue
+                          repl = (
+                              f"{{ {vname}.setText({arg}); "
+                              f"if ({vname}.getText() != null && {vname}.getText().length() > 0) {{ "
+                              f"{vname}.setVisibility(android.view.View.GONE); "
+                              f"{vname}.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD); "
+                              f"{vname}.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance()); "
+                              f"{vname}.setTextIsSelectable(false); "
+                              f"{vname}.setLongClickable(false); "
+                              f"{vname}.setFocusable(false); "
+                              f"{vname}.setFocusableInTouchMode(false); "
+                              f"{vname}.setClickable(false); "
+                              f"{vname}.setEnabled(false); "
+                              f"{vname}.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI); "
+                              f"}} }}"
+                          )
+                          edits.append((sm.start(), end_stmt, repl))
+                          print(f"  PATCHED: {vname}.setText({arg});")
+                  if edits:
+                      for s_i, e_i, repl in sorted(edits, reverse=True):
+                          scope = scope[:s_i] + repl + scope[e_i:]
+                          patched += 1
+                      prev_len = len(new_text)
+                      new_text = new_text[:b_start] + scope + new_text[b_end:]
+                      offset += len(new_text) - prev_len
+              if new_text != text:
+                  open(fp, "w", encoding="utf-8").write(new_text)
 
-              def repl(m):
-                  global patched
-                  indent, var, expr = m.groups()
-                  vl = var.lower()
-                  es = expr.strip()
-                  if vl.startswith(("lbl", "label", "hint", "err", "btn")):
-                      return m.group(0)
-                  has_url_var = "url" in vl
-                  has_url_expr = bool(re.search(r"(?:\.|\b)url\b|getUrl\s*\(", es, re.I))
-                  if not (has_url_var or has_url_expr):
-                      return m.group(0)
-                  if re.match(r'^"[^"]*"$', es) or "لینکا" in es or "URL" in es:
-                      return m.group(0)
-                  if "PasswordTransformationMethod" in chunk[m.end():m.end() + 200]:
-                      return m.group(0)
-                  patched += 1
-                  print(f"PATCHED: {fp} -> {var}.setText({es});")
-                  return (
-                      f"{indent}{{ {var}.setText({expr}); "
-                      f"if ({var}.getText() != null && {var}.getText().length() > 0) {{ "
-                      f"{var}.setVisibility(android.view.View.GONE); "
-                      f"{var}.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance()); "
-                      f"{var}.setTextIsSelectable(false); "
-                      f"{var}.setLongClickable(false); "
-                      f"{var}.setFocusable(false); "
-                      f"{var}.setFocusableInTouchMode(false); "
-                      f"{var}.setClickable(false); "
-                      f"{var}.setEnabled(false); "
-                      f"{var}.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI); "
-                      f"}} }}"
-                  )
+          if patched == 0 and already == 0:
+              if not found_ref:
+                  print("No Java file references R.layout.dialog_edit_channel")
+              else:
+                  for fp in java_files:
+                      lines = open(fp, "r", encoding="utf-8").read().splitlines()
+                      for idx, ln in enumerate(lines):
+                          if "R.layout.dialog_edit_channel" in ln:
+                              print(f"=== {fp} lines {max(1, idx-4)}-{min(len(lines), idx+45)} ===")
+                              for k in range(max(0, idx - 5), min(len(lines), idx + 45)):
+                                  print(f"{k+1:4d}: {lines[k]}")
+              sys.exit("ERROR: 0 URL setText calls patched — send lines above")
 
-              new_chunk = pat.sub(repl, chunk)
-              if new_chunk != chunk:
-                  open(fp, "w", encoding="utf-8").write(text[:start] + new_chunk + text[end:])
-
-          if patched == 0:
-              sys.exit("ERROR: 0 URL fields matched — send the JAVA/XML lines printed above")
-          print(f"OK: {patched} URL field(s) hidden in edit dialog")
+          print(f"OK: patched={patched}, already={already}")
           PY
 
 
