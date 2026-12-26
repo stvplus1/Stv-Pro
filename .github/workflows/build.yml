@@ -8291,6 +8291,41 @@ jobs:
 
 
           
+
+
+
+
+
+
+
+
+      - name: Inspect channel edit dialog
+        run: |
+          python3 - << 'PY'
+          import glob
+
+          keys = ["تعدیلکرنا کەناڵی", "لینکا پەخشی"]
+          for fp in sorted(glob.glob("app/src/main/java/**/*.java", recursive=True)):
+              lines = open(fp, "r", encoding="utf-8").read().splitlines()
+              hits = [i for i, l in enumerate(lines) if any(k in l for k in keys)]
+              if not hits:
+                  continue
+              print(f"=== {fp} ===")
+              ranges = []
+              for h in hits:
+                  a, b = max(0, h - 6), min(len(lines), h + 40)
+                  if ranges and a <= ranges[-1][1]:
+                      ranges[-1] = (ranges[-1][0], max(ranges[-1][1], b))
+                  else:
+                      ranges.append((a, b))
+              for a, b in ranges:
+                  print(f"--- lines {a + 1}-{b} ---")
+                  for i in range(a, b):
+                      print(f"{i + 1:4d}: {lines[i]}")
+          PY
+
+
+
           
 
 
