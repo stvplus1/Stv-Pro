@@ -8297,23 +8297,26 @@ jobs:
 
 
 
-
-
-      - name: Inspect channel edit dialog
+      - name: Hide channel URL in edit dialog
         run: |
           python3 - << 'PY'
-          import glob
+          import glob, re, sys
 
           keys = ["تعدیلکرنا کەناڵی", "لینکا پەخشی"]
-          for fp in sorted(glob.glob("app/src/main/java/**/*.java", recursive=True)):
+          java_files = sorted(glob.glob("app/src/main/java/**/*.java", recursive=True))
+          xml_files = sorted(glob.glob("app/src/main/res/**/*.xml", recursive=True))
+          dialog_files = []
+
+          for fp in java_files:
               lines = open(fp, "r", encoding="utf-8").read().splitlines()
               hits = [i for i, l in enumerate(lines) if any(k in l for k in keys)]
               if not hits:
                   continue
-              print(f"=== {fp} ===")
+              dialog_files.append(fp)
+              print(f"=== JAVA: {fp} ===")
               ranges = []
               for h in hits:
-                  a, b = max(0, h - 6), min(len(lines), h + 40)
+                  a, b = max(0, h - 5), min(len(lines), h + 45)
                   if ranges and a <= ranges[-1][1]:
                       ranges[-1] = (ranges[-1][0], max(ranges[-1][1], b))
                   else:
@@ -8322,7 +8325,73 @@ jobs:
                   print(f"--- lines {a + 1}-{b} ---")
                   for i in range(a, b):
                       print(f"{i + 1:4d}: {lines[i]}")
+
+          for fp in xml_files:
+              lines = open(fp, "r", encoding="utf-8").read().splitlines()
+              hits = [i for i, l in enumerate(lines) if any(k in l for k in keys)]
+              if not hits:
+                  continue
+              print(f"=== XML: {fp} ===")
+              for h in hits:
+                  a, b = max(0, h - 3), min(len(lines), h + 15)
+                  for i in range(a, b):
+                      print(f"{i + 1:4d}: {lines[i]}")
+
+          pat = re.compile(
+              r"([ \t]*)(\b[A-Za-z_][A-Za-z0-9_]*\b)\s*\.setText\(\s*(?!\"\"\s*\))([^;\n]+?)\s*\)\s*;"
+          )
+          patched = 0
+          for fp in dialog_files:
+              text = open(fp, "r", encoding="utf-8").read()
+              idx = text.find("تعدیلکرنا کەناڵی")
+              if idx == -1:
+                  idx = text.find("لینکا پەخشی")
+              start = max(0, idx - 3500)
+              end = min(len(text), idx + 9000)
+              chunk = text[start:end]
+
+              def repl(m):
+                  global patched
+                  indent, var, expr = m.groups()
+                  vl = var.lower()
+                  es = expr.strip()
+                  if vl.startswith(("lbl", "label", "hint", "err", "btn")):
+                      return m.group(0)
+                  has_url_var = "url" in vl
+                  has_url_expr = bool(re.search(r"(?:\.|\b)url\b|getUrl\s*\(", es, re.I))
+                  if not (has_url_var or has_url_expr):
+                      return m.group(0)
+                  if re.match(r'^"[^"]*"$', es) or "لینکا" in es or "URL" in es:
+                      return m.group(0)
+                  if "PasswordTransformationMethod" in chunk[m.end():m.end() + 200]:
+                      return m.group(0)
+                  patched += 1
+                  print(f"PATCHED: {fp} -> {var}.setText({es});")
+                  return (
+                      f"{indent}{{ {var}.setText({expr}); "
+                      f"if ({var}.getText() != null && {var}.getText().length() > 0) {{ "
+                      f"{var}.setVisibility(android.view.View.GONE); "
+                      f"{var}.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance()); "
+                      f"{var}.setTextIsSelectable(false); "
+                      f"{var}.setLongClickable(false); "
+                      f"{var}.setFocusable(false); "
+                      f"{var}.setFocusableInTouchMode(false); "
+                      f"{var}.setClickable(false); "
+                      f"{var}.setEnabled(false); "
+                      f"{var}.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI); "
+                      f"}} }}"
+                  )
+
+              new_chunk = pat.sub(repl, chunk)
+              if new_chunk != chunk:
+                  open(fp, "w", encoding="utf-8").write(text[:start] + new_chunk + text[end:])
+
+          if patched == 0:
+              sys.exit("ERROR: 0 URL fields matched — send the JAVA/XML lines printed above")
+          print(f"OK: {patched} URL field(s) hidden in edit dialog")
           PY
+
+
 
 
 
